@@ -1,8 +1,8 @@
 defmodule CecPlayback do
   @moduledoc """
   A small HDMI-CEC playback device for Linux, on the kernel CEC framework
-  (`/dev/cecN`): remote keys, One Touch Play, standby, active source and
-  connection events. No libcec.
+  (`/dev/cecN`): remote keys, One Touch Play, standby, volume keys, active
+  source and connection events. No libcec.
 
   A `CecPlayback` process opens a CEC adapter, claims a playback logical
   address, answers the TV's queries (OSD name, power status, menu status),
@@ -22,6 +22,27 @@ defmodule CecPlayback do
 
       :ok = CecPlayback.one_touch_play(cec)
       :ok = CecPlayback.close(cec)
+
+  ## Volume
+
+  `volume_up/1`, `volume_down/1` and `mute/1` press and release a volume key
+  (`<User Control Pressed>`, then `<User Control Released>`), as a remote
+  would; mute is a toggle. Following the CEC specification, the keys go to
+  the audio system (logical address 5, an AV receiver or soundbar) if the
+  device has seen one on the bus, otherwise to the TV (address 0), which
+  usually passes them on to an ARC soundbar itself. The device learns of an
+  audio system from any message the audio system sends, and asks once each
+  time it connects (`<Give System Audio Mode Status>` to address 5);
+  `audio_system_present?/1` says whether it has seen one, and losing the
+  HDMI link forgets it. The `:volume_target` option (`:auto`, `:tv` or
+  `:audio_system`) overrides the choice.
+
+  This follows the CEC specification but hasn't been tried against a real
+  TV or soundbar yet, and TVs and soundbars differ in what they accept. If
+  the keys do nothing, try the other target.
+
+  Audio-system support stops at the volume keys: there is no System Audio
+  Control and no volume level or mute status.
 
   ## Supervision
 
@@ -107,6 +128,18 @@ defmodule CecPlayback do
   @type subscriber :: pid() | atom()
 
   @typedoc """
+  Where `volume_up/1`, `volume_down/1` and `mute/1` send their keys:
+
+    * `:auto` - the audio system (logical address 5) if one has been seen
+      on the bus (`audio_system_present?/1`), otherwise the TV.
+    * `:tv` - always the TV (logical address 0).
+    * `:audio_system` - always the audio system (logical address 5).
+  """
+  @type volume_target :: :auto | :tv | :audio_system
+
+  @volume_targets [:auto, :tv, :audio_system]
+
+  @typedoc """
   An option for `start_link/1`:
 
     * `:path` - the CEC device node. Default `"/dev/cec0"`.
@@ -117,6 +150,8 @@ defmodule CecPlayback do
     * `:wake_tv` - wake the TV and switch it to this input (One Touch Play)
       whenever the TV is connected, including right after opening. Default
       `false`.
+    * `:volume_target` - where the volume keys go (see `t:volume_target/0`).
+      Default `:auto`.
     * `:subscriber` - a pid or registered name, or a list of them, to send
       events to from the start, so that none are missed (the first
       `:connected` comes soon after opening). More can `subscribe/2` later.
@@ -127,6 +162,7 @@ defmodule CecPlayback do
           {:path, Path.t()}
           | {:osd_name, String.t()}
           | {:wake_tv, boolean()}
+          | {:volume_target, volume_target()}
           | {:subscriber, subscriber() | [subscriber()]}
           | GenServer.option()
 
@@ -243,6 +279,50 @@ defmodule CecPlayback do
   def standby_tv(server), do: command(server, :standby_tv)
 
   @doc """
+  Presses and releases Volume Up (`<User Control Pressed>` with the Volume
+  Up key, then `<User Control Released>`) on the audio system, or on the
+  TV when there is none (see `t:volume_target/0` and "Volume" above). Like
+  `standby_tv/1`, it doesn't wait for an answer.
+
+  Returns `{:error, %CecPlayback.Error{code: :closed}}` once the device is
+  closed.
+
+  ## Examples
+
+      :ok = CecPlayback.volume_up(cec)
+  """
+  @spec volume_up(server()) :: :ok | {:error, Error.t()}
+  def volume_up(server), do: command(server, :volume_up)
+
+  @doc """
+  Presses and releases Volume Down; see `volume_up/1`.
+  """
+  @spec volume_down(server()) :: :ok | {:error, Error.t()}
+  def volume_down(server), do: command(server, :volume_down)
+
+  @doc """
+  Presses and releases Mute, which toggles muting as on a remote; see
+  `volume_up/1`.
+  """
+  @spec mute(server()) :: :ok | {:error, Error.t()}
+  def mute(server), do: command(server, :mute)
+
+  @doc """
+  Whether an audio system (logical address 5) has been seen on the bus:
+  any message from it, such as its answer to the `<Give System Audio Mode
+  Status>` the device sends each time it connects. Reset when the HDMI
+  link goes away. With `volume_target: :auto` this decides where the
+  volume keys go.
+
+  ## Examples
+
+      CecPlayback.audio_system_present?(cec)
+      #=> false
+  """
+  @spec audio_system_present?(server()) :: boolean()
+  def audio_system_present?(server), do: GenServer.call(server, :audio_system_present)
+
+  @doc """
   Whether this device is the active source.
 
   ## Examples
@@ -335,11 +415,18 @@ defmodule CecPlayback do
     path = Keyword.get(opts, :path, "/dev/cec0")
     osd_name = Keyword.get(opts, :osd_name, "")
     wake_tv = Keyword.get(opts, :wake_tv, false)
+    volume_target = Keyword.get(opts, :volume_target, :auto)
 
     unless is_binary(path) and is_binary(osd_name) and is_boolean(wake_tv) do
       raise ArgumentError,
             "CecPlayback: :path and :osd_name must be strings and :wake_tv a boolean, got: " <>
               inspect(Keyword.take(opts, [:path, :osd_name, :wake_tv]))
+    end
+
+    unless volume_target in @volume_targets do
+      raise ArgumentError,
+            "CecPlayback: :volume_target must be :auto, :tv or :audio_system, got: " <>
+              inspect(volume_target)
     end
 
     # Close the adapter in terminate/2 when the parent stops us, so that a
@@ -354,7 +441,7 @@ defmodule CecPlayback do
       |> List.flatten()
       |> Enum.reduce(state, &add_subscriber(&2, &1))
 
-    case Native.open(path, osd_name, wake_tv, self()) do
+    case Native.open(path, osd_name, wake_tv, volume_target, self()) do
       {:ok, native} -> {:ok, %{state | native: native}}
       {:error, error} -> {:stop, Error.from_native(error)}
     end
@@ -375,6 +462,22 @@ defmodule CecPlayback do
 
   def handle_call(:standby_tv, _from, state) do
     {:reply, ok_or_closed(Native.standby_tv(state.native)), state}
+  end
+
+  def handle_call(:volume_up, _from, state) do
+    {:reply, ok_or_closed(Native.volume_up(state.native)), state}
+  end
+
+  def handle_call(:volume_down, _from, state) do
+    {:reply, ok_or_closed(Native.volume_down(state.native)), state}
+  end
+
+  def handle_call(:mute, _from, state) do
+    {:reply, ok_or_closed(Native.mute(state.native)), state}
+  end
+
+  def handle_call(:audio_system_present, _from, state) do
+    {:reply, Native.audio_system_present(state.native), state}
   end
 
   def handle_call(:active, _from, state), do: {:reply, Native.active(state.native), state}

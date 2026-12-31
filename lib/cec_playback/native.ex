@@ -45,10 +45,14 @@ defmodule CecPlayback.Native do
 
   # The device. Blocking calls (open, close, transmissions) run on dirty IO
   # schedulers.
-  def open(_path, _osd_name, _wake_tv, _owner), do: err()
+  def open(_path, _osd_name, _wake_tv, _volume_target, _owner), do: err()
   def close(_device), do: err()
   def one_touch_play(_device), do: err()
   def standby_tv(_device), do: err()
+  def volume_up(_device), do: err()
+  def volume_down(_device), do: err()
+  def mute(_device), do: err()
+  def audio_system_present(_device), do: err()
   def active(_device), do: err()
   def osd_name(_device), do: err()
   def state(_device), do: err()
@@ -68,7 +72,7 @@ defmodule CecPlayback.Native do
 
     # Linux only: on other platforms the NIF doesn't define these and the
     # stubs stay.
-    def vivid_open(_path), do: err()
+    def vivid_open(_path, _audio_system), do: err()
     def vivid_transmit(_tv, _frame), do: err()
     def vivid_recv(_tv, _timeout_ms), do: err()
     def vivid_close(_tv), do: err()

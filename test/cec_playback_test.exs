@@ -13,9 +13,12 @@ defmodule CecPlaybackTest do
 
   @tv 0
   @playback 4
+  @audio_system 5
   @broadcast 15
 
-  # A mock bus and a device on it, with the test process subscribed.
+  # A mock bus and a device on it, with the test process subscribed. Once
+  # connected, the device asks the audio system for its status; this waits
+  # for that and (without :wake_tv, whose frames come first) clears it.
   defp setup_device(opts \\ []) do
     {connect, opts} = Keyword.pop(opts, :connect, true)
     {bus, path} = Native.mock_new()
@@ -25,10 +28,20 @@ defmodule CecPlaybackTest do
     if connect do
       :ok = Native.mock_set_state(bus, 0x1000, @playback)
       assert_receive {:cec_playback, ^cec, :connected}, 2000
+
+      eventually(
+        fn -> Enum.member?(Native.mock_transmitted(bus), give_audio_status()) end,
+        2000,
+        "audio status query"
+      )
+
+      unless opts[:wake_tv], do: Native.mock_clear_transmitted(bus)
     end
 
     {bus, cec}
   end
+
+  defp give_audio_status, do: frame(@playback, @audio_system, :give_system_audio_mode_status)
 
   defp transmitted(bus, n) do
     eventually(
@@ -101,6 +114,13 @@ defmodule CecPlaybackTest do
       Process.flag(:trap_exit, true)
       assert {:error, {%ArgumentError{}, _}} = CecPlayback.start(path: :nope)
       assert {:error, {%ArgumentError{}, _}} = CecPlayback.start(path: "mock:1", subscriber: "x")
+
+      assert {:error, {%ArgumentError{message: message}, _}} =
+               CecPlayback.start(path: "mock:1", volume_target: :soundbar)
+
+      assert message =~ ":volume_target"
+      # The NIF checks it too.
+      assert_raise ArgumentError, fn -> Native.open("mock:1", "", false, :soundbar, self()) end
     end
 
     test "connected, addresses and OSD name" do
@@ -238,13 +258,107 @@ defmodule CecPlaybackTest do
     test "wake_tv: One Touch Play on connect" do
       {bus, cec} = setup_device(wake_tv: true)
 
-      assert transmitted(bus, 2) == [
+      assert transmitted(bus, 3) == [
                frame(@playback, @tv, :image_view_on),
-               frame(@playback, @broadcast, :active_source, [0x10, 0x00])
+               frame(@playback, @broadcast, :active_source, [0x10, 0x00]),
+               give_audio_status()
              ]
 
       assert next_events(cec, 1) == [:active_source]
       assert CecPlayback.active?(cec)
+    end
+  end
+
+  describe "volume" do
+    # The pressed/released pair a volume function sends.
+    defp key_frames(to, key) do
+      [
+        frame(@playback, to, :user_control_pressed, [Key.code(key)]),
+        frame(@playback, to, :user_control_released)
+      ]
+    end
+
+    test "exact frames for each function, to the TV with no audio system" do
+      {bus, cec} = setup_device()
+      refute CecPlayback.audio_system_present?(cec)
+      assert :ok = CecPlayback.volume_up(cec)
+      assert :ok = CecPlayback.volume_down(cec)
+      assert :ok = CecPlayback.mute(cec)
+
+      assert transmitted(bus, 6) ==
+               key_frames(@tv, :volume_up) ++
+                 key_frames(@tv, :volume_down) ++ key_frames(@tv, :mute)
+
+      assert [<<0x40, 0x44, 0x41>>, <<0x40, 0x45>> | _] = Native.mock_transmitted(bus)
+      sync(bus)
+      assert flush_events(cec) == [], "volume keys produced events"
+    end
+
+    test "auto: to the audio system once a message from address 5 arrives" do
+      for msg <- [
+            frame(@audio_system, @playback, :system_audio_mode_status, [0x01]),
+            frame(@audio_system, @broadcast, :report_physical_addr, [0x20, 0x00, 0x05]),
+            frame(@audio_system, @broadcast, :set_system_audio_mode, [0x01]),
+            frame(@audio_system, @broadcast, :active_source, [0x20, 0x00])
+          ] do
+        {bus, cec} = setup_device()
+        Native.mock_deliver(bus, msg)
+        sync(bus)
+        assert CecPlayback.audio_system_present?(cec), "after #{inspect(msg)}"
+        :ok = CecPlayback.mute(cec)
+        assert transmitted(bus, 2) == key_frames(@audio_system, :mute), "after #{inspect(msg)}"
+      end
+    end
+
+    test "asks the audio system for its status on each connect" do
+      {bus, cec} = setup_device(connect: false)
+      :ok = Native.mock_set_state(bus, 0x1000, @playback)
+      assert next_events(cec, 1) == [:connected]
+      assert transmitted(bus, 1) == [give_audio_status()]
+      Native.mock_clear_transmitted(bus)
+      :ok = Native.mock_set_state(bus, 0xFFFF, 15)
+      :ok = Native.mock_set_state(bus, 0x1000, @playback)
+      assert next_events(cec, 2) == [:disconnected, :connected]
+      assert transmitted(bus, 1) == [give_audio_status()]
+    end
+
+    test "disconnect forgets the audio system" do
+      {bus, cec} = setup_device()
+      Native.mock_deliver(bus, frame(@audio_system, @playback, :system_audio_mode_status, [0x01]))
+      sync(bus)
+      assert CecPlayback.audio_system_present?(cec)
+      :ok = Native.mock_set_state(bus, 0xFFFF, 15)
+      assert next_events(cec, 1) == [:disconnected]
+      refute CecPlayback.audio_system_present?(cec)
+      :ok = Native.mock_set_state(bus, 0x1000, @playback)
+      assert next_events(cec, 1) == [:connected]
+      sync(bus)
+      :ok = CecPlayback.volume_up(cec)
+      assert transmitted(bus, 2) == key_frames(@tv, :volume_up)
+    end
+
+    test "volume_target: :tv ignores an audio system" do
+      {bus, cec} = setup_device(volume_target: :tv)
+      Native.mock_deliver(bus, frame(@audio_system, @playback, :system_audio_mode_status, [0x01]))
+      sync(bus)
+      assert CecPlayback.audio_system_present?(cec)
+      :ok = CecPlayback.volume_up(cec)
+      assert transmitted(bus, 2) == key_frames(@tv, :volume_up)
+    end
+
+    test "volume_target: :audio_system sends to address 5 without having seen one" do
+      {bus, cec} = setup_device(volume_target: :audio_system)
+      refute CecPlayback.audio_system_present?(cec)
+      :ok = CecPlayback.volume_down(cec)
+      assert transmitted(bus, 2) == key_frames(@audio_system, :volume_down)
+    end
+
+    test "after close: {:error, :closed}" do
+      {_bus, cec} = setup_device()
+      :ok = CecPlayback.close(cec)
+      assert {:error, %Error{code: :closed}} = CecPlayback.volume_up(cec)
+      assert {:error, %Error{code: :closed}} = CecPlayback.volume_down(cec)
+      assert {:error, %Error{code: :closed}} = CecPlayback.mute(cec)
     end
   end
 
@@ -431,7 +545,7 @@ defmodule CecPlaybackTest do
 
       pid =
         spawn(fn ->
-          {:ok, res} = Native.open(path, "", false, self())
+          {:ok, res} = Native.open(path, "", false, :auto, self())
           send(parent, {:opened, res})
           Process.sleep(:infinity)
         end)
@@ -446,7 +560,7 @@ defmodule CecPlaybackTest do
   end
 
   defp try_open(path) do
-    case Native.open(path, "", false, self()) do
+    case Native.open(path, "", false, :auto, self()) do
       {:ok, res} ->
         Native.close(res)
         {:ok, res}

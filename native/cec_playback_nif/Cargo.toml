@@ -1,6 +1,6 @@
 [package]
 name = "cec_playback_nif"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Rustler NIF for the cec_playback Hex package: Elixir bindings for the cec-playback crate"
 license = "MIT"
@@ -26,7 +26,7 @@ nif_version_2_16 = ["rustler/nif_version_2_16"]
 nif_version_2_17 = ["rustler/nif_version_2_17"]
 
 [dependencies]
-cec-playback = "0.1.2"
+cec-playback = "0.2.0"
 rustler = "0.39.0"
 
 [target.'cfg(unix)'.dependencies]

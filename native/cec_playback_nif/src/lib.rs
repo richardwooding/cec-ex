@@ -24,6 +24,7 @@ use std::thread::JoinHandle;
 
 use cec_playback::{
     Device, Error as CecError, Event, EventSink, LogicalAddr, Options, PhysAddr, State, StopToken,
+    VolumeTarget,
 };
 use rustler::env::OwnedEnv;
 use rustler::{Atom, Encoder, Env, LocalPid, Monitor, NifResult, Resource, ResourceArc, Term};
@@ -49,6 +50,10 @@ mod atoms {
         connected,
         disconnected,
         closed,
+        // Volume targets.
+        auto,
+        tv,
+        audio_system,
         // Error fields and codes.
         code,
         message,
@@ -268,6 +273,20 @@ impl Drop for DeviceResource {
     }
 }
 
+/// The `:volume_target` option (`:auto`, `:tv` or `:audio_system`) as the
+/// crate's [`VolumeTarget`]; anything else raises `ArgumentError`.
+fn volume_target(a: Atom) -> NifResult<VolumeTarget> {
+    if a == atoms::auto() {
+        Ok(VolumeTarget::Auto)
+    } else if a == atoms::tv() {
+        Ok(VolumeTarget::Tv)
+    } else if a == atoms::audio_system() {
+        Ok(VolumeTarget::AudioSystem)
+    } else {
+        Err(rustler::Error::BadArg)
+    }
+}
+
 /// Opens the adapter at `path` and starts the device thread, which sends
 /// events to `owner`. Returns `{:ok, resource}` or `{:error, map}`.
 #[rustler::nif(schedule = "DirtyIo")]
@@ -276,8 +295,10 @@ fn open<'a>(
     path: String,
     osd_name: String,
     wake_tv: bool,
+    volume_target: Atom,
     owner: LocalPid,
 ) -> NifResult<Term<'a>> {
+    let volume_target = self::volume_target(volume_target)?;
     let transport = match AnyTransport::open(&path, &osd_name) {
         Ok(t) => t,
         Err(e) => return Ok((atoms::error(), encode_error(env, &e)).encode(env)),
@@ -286,6 +307,7 @@ fn open<'a>(
     let (tx, rx) = mpsc::channel();
     let options = Options {
         wake_tv,
+        volume_target,
         ..Options::default()
     };
     let device = Arc::new(Device::new(transport, options, Sink(tx.clone())));
@@ -358,6 +380,34 @@ fn one_touch_play(resource: ResourceArc<DeviceResource>) -> bool {
 #[rustler::nif(schedule = "DirtyIo")]
 fn standby_tv(resource: ResourceArc<DeviceResource>) -> bool {
     resource.device().map(|d| d.standby_tv()).is_some()
+}
+
+/// Presses and releases Volume Up on the volume target. False if the
+/// device is closed.
+#[rustler::nif(schedule = "DirtyIo")]
+fn volume_up(resource: ResourceArc<DeviceResource>) -> bool {
+    resource.device().map(|d| d.volume_up()).is_some()
+}
+
+/// Presses and releases Volume Down on the volume target. False if the
+/// device is closed.
+#[rustler::nif(schedule = "DirtyIo")]
+fn volume_down(resource: ResourceArc<DeviceResource>) -> bool {
+    resource.device().map(|d| d.volume_down()).is_some()
+}
+
+/// Presses and releases Mute (a toggle) on the volume target. False if the
+/// device is closed.
+#[rustler::nif(schedule = "DirtyIo")]
+fn mute(resource: ResourceArc<DeviceResource>) -> bool {
+    resource.device().map(|d| d.mute()).is_some()
+}
+
+/// Whether an audio system (logical address 5) has been seen on the bus
+/// since the HDMI link came up. False if the device is closed.
+#[rustler::nif]
+fn audio_system_present(resource: ResourceArc<DeviceResource>) -> bool {
+    resource.device().is_some_and(|d| d.audio_system_present())
 }
 
 /// Whether the device is the active source.

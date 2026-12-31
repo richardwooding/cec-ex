@@ -18,9 +18,10 @@ use std::time::{Duration, Instant};
 
 use cec_playback::abi::{
     CecEvent, CecLogAddrs, CecMsg, V4l2Control, CEC_ADAP_S_LOG_ADDRS, CEC_DQEVENT,
-    CEC_LOG_ADDR_INVALID, CEC_LOG_ADDR_TYPE_TV, CEC_MAX_MSG_SIZE, CEC_MODE_FOLLOWER,
-    CEC_MODE_INITIATOR, CEC_OP_ALL_DEVTYPE_TV, CEC_OP_CEC_VERSION_1_4, CEC_OP_PRIM_DEVTYPE_TV,
-    CEC_RECEIVE, CEC_S_MODE, CEC_TRANSMIT, CEC_TX_STATUS_OK, CEC_VENDOR_ID_NONE, VIDIOC_S_CTRL,
+    CEC_LOG_ADDR_INVALID, CEC_LOG_ADDR_TYPE_AUDIOSYSTEM, CEC_LOG_ADDR_TYPE_TV, CEC_MAX_MSG_SIZE,
+    CEC_MODE_FOLLOWER, CEC_MODE_INITIATOR, CEC_OP_ALL_DEVTYPE_AUDIOSYSTEM, CEC_OP_ALL_DEVTYPE_TV,
+    CEC_OP_CEC_VERSION_1_4, CEC_OP_PRIM_DEVTYPE_AUDIOSYSTEM, CEC_OP_PRIM_DEVTYPE_TV, CEC_RECEIVE,
+    CEC_S_MODE, CEC_TRANSMIT, CEC_TX_STATUS_OK, CEC_VENDOR_ID_NONE, VIDIOC_S_CTRL,
 };
 use rustler::{Atom, Binary, Env, NewBinary, NifResult, Resource, ResourceArc};
 
@@ -44,9 +45,10 @@ fn fail(msg: String) -> rustler::Error {
     rustler::Error::Term(Box::new(msg))
 }
 
-/// Claims logical address 0 as a TV, starting from scratch so that the
+/// Claims logical address 0 as a TV (and, with `audio_system`, 5 as an
+/// audio system on the same adapter), starting from scratch so that the
 /// test doesn't depend on what an earlier run left configured.
-fn claim(fd: RawFd) -> NifResult<()> {
+fn claim(fd: RawFd, audio_system: bool) -> NifResult<()> {
     let mut mode = CEC_MODE_INITIATOR | CEC_MODE_FOLLOWER;
     // SAFETY: CEC_S_MODE takes a __u32.
     unsafe { ioctl(fd, CEC_S_MODE, &mut mode) }.map_err(|e| err("set mode", e))?;
@@ -64,12 +66,24 @@ fn claim(fd: RawFd) -> NifResult<()> {
     la.primary_device_type[0] = CEC_OP_PRIM_DEVTYPE_TV;
     la.log_addr_type[0] = CEC_LOG_ADDR_TYPE_TV;
     la.all_device_types[0] = CEC_OP_ALL_DEVTYPE_TV;
+    if audio_system {
+        la.num_log_addrs = 2;
+        la.primary_device_type[1] = CEC_OP_PRIM_DEVTYPE_AUDIOSYSTEM;
+        la.log_addr_type[1] = CEC_LOG_ADDR_TYPE_AUDIOSYSTEM;
+        la.all_device_types[1] = CEC_OP_ALL_DEVTYPE_AUDIOSYSTEM;
+    }
     // SAFETY: as above. Blocking fd: returns when the claim is done.
     unsafe { ioctl(fd, CEC_ADAP_S_LOG_ADDRS, &mut la) }.map_err(|e| err("claim", e))?;
     if la.log_addr[0] != 0 {
         return Err(fail(format!(
             "vivid TV: got logical address {}, not 0",
             la.log_addr[0]
+        )));
+    }
+    if audio_system && la.log_addr[1] != 5 {
+        return Err(fail(format!(
+            "vivid TV: got audio system address {}, not 5",
+            la.log_addr[1]
         )));
     }
     Ok(())
@@ -92,15 +106,16 @@ impl VividTv {
     }
 }
 
-/// Opens the vivid HDMI input's CEC node and claims the TV address.
+/// Opens the vivid HDMI input's CEC node and claims the TV address (and 5
+/// as an audio system too, with `audio_system`).
 #[rustler::nif(schedule = "DirtyIo")]
-fn vivid_open(path: String) -> NifResult<ResourceArc<VividTv>> {
+fn vivid_open(path: String, audio_system: bool) -> NifResult<ResourceArc<VividTv>> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .open(&path)
         .map_err(|e| err(&format!("open {path}"), e))?;
-    claim(file.as_raw_fd())?;
+    claim(file.as_raw_fd(), audio_system)?;
     Ok(ResourceArc::new(VividTv {
         file: Mutex::new(Some(file)),
     }))
