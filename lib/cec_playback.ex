@@ -36,12 +36,14 @@ defmodule CecPlayback do
 
       Supervisor.start_link(children, strategy: :rest_for_one)
 
-  If the adapter fails (a USB adapter is unplugged), subscribers get
-  `{:error, error}` and then `:closed`, and the process exits with
-  `{:shutdown, error}`; a `:permanent` child is restarted, and opens the
-  adapter again. The process traps exits, so when its supervisor (or the
-  process that started it with `start_link/1`) stops it, the adapter is
-  closed before it exits and a restarted child can open it at once.
+  The child is `:transient`. If the adapter fails (a USB adapter is
+  unplugged), subscribers get `{:error, error}` and then `:closed`, and the
+  process exits with the `CecPlayback.Error` as its reason, so the
+  supervisor restarts it and it opens the adapter again. `close/1` stops it
+  with `:normal`, so a closed device stays closed. The process traps exits,
+  so when its supervisor (or the process that started it with
+  `start_link/1`) stops it, the adapter is closed before it exits and a
+  restarted child can open it at once.
 
   ## Messages
 
@@ -74,8 +76,6 @@ defmodule CecPlayback do
   """
 
   use GenServer
-
-  require Logger
 
   alias CecPlayback.{Error, Key, Native, State}
 
@@ -178,6 +178,10 @@ defmodule CecPlayback do
   A child specification, for a supervisor. The child's id is its `:name`
   if it has one, else `CecPlayback`; pass `:id` to choose another.
 
+  The child is `:transient`: restarted when the adapter fails (the process
+  exits with the `CecPlayback.Error`), not after `close/1`. Override it
+  with `Supervisor.child_spec/2`.
+
   ## Examples
 
       Supervisor.start_link([{CecPlayback, name: MyApp.CEC, subscriber: MyApp.Remote}],
@@ -187,7 +191,7 @@ defmodule CecPlayback do
   @spec child_spec([option() | {:id, term()}]) :: Supervisor.child_spec()
   def child_spec(opts) do
     {id, opts} = Keyword.pop(opts, :id, Keyword.get(opts, :name, __MODULE__))
-    %{id: id, start: {__MODULE__, :start_link, [opts]}}
+    %{id: id, start: {__MODULE__, :start_link, [opts]}, restart: :transient}
   end
 
   @doc """
@@ -414,17 +418,17 @@ defmodule CecPlayback do
 
   defp native_event({:error, error}, state) do
     error = Error.from_native(error)
-    Logger.warning("CecPlayback: the adapter failed: #{Exception.message(error)}")
     notify(state, {:error, error})
     {:noreply, Map.put(state, :error, error)}
   end
 
   # The device thread has stopped by itself (after an error): release the
-  # adapter and stop.
+  # adapter and stop. The error is the exit reason, so that a supervisor
+  # restarts a :transient child.
   defp native_event(:closed, %{native: native} = state) when native != nil do
     reason =
       case state do
-        %{error: error} -> {:shutdown, error}
+        %{error: error} -> error
         _ -> :normal
       end
 

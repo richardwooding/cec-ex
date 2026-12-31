@@ -1,0 +1,105 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+env:
+  CARGO_TERM_COLOR: always
+  # config/config.exs builds the NIF from source in dev and test, and with
+  # the test helpers in test.
+  MIX_ENV: test
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.20"
+          otp-version: "29"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: arm-unknown-linux-gnueabihf, aarch64-apple-darwin
+      - uses: actions/cache@v6
+        with:
+          path: |
+            deps
+            _build
+            ~/.cargo/registry
+          key: lint-${{ hashFiles('mix.lock', 'native/cec_playback_nif/Cargo.lock') }}
+      - run: mix deps.get
+      - run: mix format --check-formatted
+      - name: cargo fmt and clippy
+        working-directory: native/cec_playback_nif
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --features test-helpers -- -D warnings
+          cargo clippy --all-targets -- -D warnings
+      - name: Check for Linux arm (32-bit) and macOS
+        working-directory: native/cec_playback_nif
+        run: |
+          cargo check --features test-helpers --target arm-unknown-linux-gnueabihf
+          cargo check --target aarch64-apple-darwin
+      - run: mix compile --warnings-as-errors
+      - run: mix credo --strict
+      - name: Docs build without warnings
+        env:
+          MIX_ENV: dev
+        run: mix docs --warnings-as-errors
+      - name: The Hex package builds and has the right files
+        run: |
+          # The real checksum file is made at release time (RELEASING.md);
+          # hex.build refuses to build without one.
+          echo '%{}' > checksum-Elixir.CecPlayback.Native.exs
+          mix hex.build --unpack -o /tmp/pkg
+          test -f /tmp/pkg/checksum-Elixir.CecPlayback.Native.exs
+          test -f /tmp/pkg/native/cec_playback_nif/src/lib.rs
+          test -f /tmp/pkg/native/cec_playback_nif/Cargo.lock
+          test -f /tmp/pkg/native/cec_playback_nif/.cargo/config.toml
+          test ! -e /tmp/pkg/native/cec_playback_nif/target
+          test ! -e /tmp/pkg/priv
+          test ! -e /tmp/pkg/test
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest supported Elixir, on the newest OTP it supports.
+          - { os: ubuntu-latest, elixir: "1.16", otp: "26" }
+          - { os: ubuntu-latest, elixir: "1.20", otp: "29" }
+          - { os: ubuntu-24.04-arm, elixir: "1.20", otp: "29" }
+          # macOS: the unit tests run on the mock bus; a real path gives
+          # code: :unsupported.
+          - { os: macos-latest, elixir: "1.20", otp: "29" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            deps
+            _build
+            ~/.cargo/registry
+          key: test-${{ matrix.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('mix.lock', 'native/cec_playback_nif/Cargo.lock') }}
+      - run: mix deps.get
+      # Includes the check that CecPlayback.Key matches the crate's key
+      # table (test/key_test.exs).
+      - run: mix test
+      - name: The release NIF builds, loads, and has no test helpers
+        env:
+          MIX_ENV: prod
+          CEC_PLAYBACK_BUILD: "1"
+        run: |
+          mix compile
+          mix run --no-start -e '
+            false = CecPlayback.Native.test_helpers()
+            {:error, %CecPlayback.Error{} = e} = CecPlayback.start(path: "/dev/cec-does-not-exist")
+            IO.puts("release NIF loaded on #{:erlang.system_info(:system_architecture)}: #{Exception.message(e)}")
+          '

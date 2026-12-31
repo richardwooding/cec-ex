@@ -33,6 +33,14 @@ defmodule CecPlayback.Native do
     nif_versions: ["2.15"],
     features: if(@test_helpers, do: ["test-helpers"], else: [])
 
+  if @force_build do
+    # Working on cec_playback itself, every Mix environment copies its build
+    # of the NIF (with or without the test helpers) to the same
+    # priv/native. Recompile this module, rebuilding the NIF, when another
+    # environment has replaced it.
+    @external_resource Path.expand("../../priv/native/cec_playback_nif.so", __DIR__)
+  end
+
   defp err, do: :erlang.nif_error(:nif_not_loaded)
 
   # The device. Blocking calls (open, close, transmissions) run on dirty IO

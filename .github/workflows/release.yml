@@ -1,0 +1,122 @@
+name: release
+# Builds the precompiled NIFs for every target when a version tag (v*) is
+# pushed, and attaches them to the GitHub release for that tag, where
+# RustlerPrecompiled downloads them from (see the base_url in
+# lib/cec_playback/native.ex). Publishing to Hex is a manual step after
+# this: see RELEASING.md. workflow_dispatch builds everything without
+# releasing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  build:
+    name: NIF ${{ matrix.nif }} - ${{ matrix.job.target }}
+    runs-on: ${{ matrix.job.os }}
+    permissions:
+      contents: write # create the release and upload the NIFs
+      id-token: write # actions/attest
+      attestations: write
+      artifact-metadata: write
+    strategy:
+      fail-fast: false
+      matrix:
+        # NIF 2.15 loads on every OTP that Elixir 1.16+ runs on; keep in
+        # step with nif_versions in lib/cec_playback/native.ex.
+        nif: ["2.15"]
+        job:
+          # glibc targets build with cross's images and their older glibc,
+          # so the NIFs load on older distributions (Raspberry Pi OS
+          # bullseye, Debian 11), not just on the runner's glibc.
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, use-cross: true }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04, use-cross: true }
+          - { target: arm-unknown-linux-gnueabihf, os: ubuntu-22.04, use-cross: true }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-22.04, use-cross: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-22.04, use-cross: true }
+          # macOS: only reports :unsupported, so apps can be developed on a Mac.
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15-intel }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Extract the project version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^  @version "\(.*\)"/\1/p' mix.exs | head -n1)
+          echo "PROJECT_VERSION=$version" >> "$GITHUB_ENV"
+          if [[ "$GITHUB_REF" == refs/tags/* && "${GITHUB_REF_NAME#v}" != "$version" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match @version $version in mix.exs"
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.job.target }}
+      - name: Build the NIF
+        id: build
+        uses: philss/rustler-precompiled-action@v1.1.5
+        with:
+          project-name: cec_playback_nif
+          project-version: ${{ env.PROJECT_VERSION }}
+          target: ${{ matrix.job.target }}
+          nif-version: ${{ matrix.nif }}
+          use-cross: ${{ matrix.job.use-cross }}
+          project-dir: native/cec_playback_nif
+      - uses: actions/attest@v4
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          subject-path: ${{ steps.build.outputs.file-path }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.build.outputs.file-name }}
+          path: ${{ steps.build.outputs.file-path }}
+          if-no-files-found: error
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: ${{ steps.build.outputs.file-path }}
+
+  # Loads each Linux NIF in a container of its platform (an older glibc,
+  # musl, 32-bit ARM) and checks it reports a missing node, without Rust.
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { host: ubuntu-latest, target: x86_64-unknown-linux-gnu, image: "elixir:1.16" }
+          - { host: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, image: "elixir:1.16" }
+          - { host: ubuntu-24.04-arm, target: arm-unknown-linux-gnueabihf, image: "elixir:1.16", platform: linux/arm/v7 }
+          - { host: ubuntu-latest, target: x86_64-unknown-linux-musl, image: "elixir:1.20-alpine" }
+          - { host: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, image: "elixir:1.20-alpine" }
+    runs-on: ${{ matrix.host }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "*${{ matrix.target }}*"
+          path: nif
+          merge-multiple: true
+      - name: Load the NIF
+        run: |
+          cd nif && tar -xzf ./*.tar.gz && ls -l
+          # The NIF registers CecPlayback.Native's functions, so load it into
+          # a stub module of that name.
+          cat > stub.ex <<'STUB'
+          defmodule CecPlayback.Native do
+            @on_load :load
+            def load, do: :erlang.load_nif(String.to_charlist(Path.rootname(Path.expand(hd(Path.wildcard("*.so"))))), 0)
+            for {f, a} <- [open: 4, close: 1, one_touch_play: 1, standby_tv: 1, active: 1, osd_name: 1, state: 1, test_helpers: 0] do
+              args = Macro.generate_arguments(a, __MODULE__)
+              def unquote(f)(unquote_splicing(args)), do: :erlang.nif_error(:nif_not_loaded)
+            end
+          end
+          false = CecPlayback.Native.test_helpers()
+          {:error, %{code: :io, errno: :enoent}} = CecPlayback.Native.open("/dev/cec-does-not-exist", "", false, self())
+          IO.puts("loaded #{hd(Path.wildcard("*.so"))} on #{:erlang.system_info(:system_architecture)}")
+          STUB
+      - if: matrix.platform
+        uses: docker/setup-qemu-action@v3
+      - run: |
+          docker run --rm ${{ matrix.platform && format('--platform {0}', matrix.platform) || '' }} \
+            -v "$PWD/nif:/nif" -w /nif ${{ matrix.image }} elixir stub.ex

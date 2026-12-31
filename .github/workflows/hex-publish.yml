@@ -1,0 +1,44 @@
+name: hex-publish
+# Publishes the Hex package for a release whose NIFs the `release` workflow
+# has already built and attached: generates the checksum file from the
+# GitHub release, then `mix hex.publish`. Run it by hand on the tag. It
+# authenticates with Hex Workload Identity (OIDC), which can't publish a
+# package's first release: publish 0.1.0 by hand. See RELEASING.md.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # The environment named by the package's workload identity on hex.pm.
+    environment: hex
+    permissions:
+      contents: read
+      id-token: write # the OIDC token that mix hex.publish exchanges
+    steps:
+      - name: Run on a version tag
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/v*) ;;
+            *) echo "::error::run this workflow on a release tag (v*), not $GITHUB_REF"; exit 1 ;;
+          esac
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.20"
+          otp-version: "29"
+      # mix docs and the download task compile the project in the dev
+      # environment, which builds the NIF from source (config/config.exs).
+      - uses: dtolnay/rust-toolchain@stable
+      - run: mix deps.get
+      - name: Checksum file from the GitHub release
+        run: mix rustler_precompiled.download CecPlayback.Native --all --print
+      - name: Check the package
+        run: |
+          test "$(grep -c '"libcec_playback_nif-' checksum-Elixir.CecPlayback.Native.exs)" -eq 7
+          mix hex.build
+      - run: mix hex.publish --yes --wait

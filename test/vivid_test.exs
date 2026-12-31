@@ -88,7 +88,9 @@ defmodule CecPlayback.VividTest do
 
     case m do
       nil ->
-        flunk("TV: no opcode #{op} #{inspect(header)} within #{@timeout} ms; saw #{inspect(Enum.reverse(skipped))}")
+        flunk(
+          "TV: no opcode #{op} #{inspect(header)} within #{@timeout} ms; saw #{inspect(Enum.reverse(skipped))}"
+        )
 
       <<^header::binary-1, ^op, operands::binary>> ->
         operands
@@ -110,10 +112,17 @@ defmodule CecPlayback.VividTest do
     tv_expect(tv, @playback, @tv, :report_power_status)
   end
 
-  defp hex(f), do: f |> :binary.bin_to_list() |> Enum.map_join(":", &String.pad_leading(Integer.to_string(&1, 16), 2, "0"))
+  defp hex(f),
+    do:
+      f
+      |> :binary.bin_to_list()
+      |> Enum.map_join(":", &String.pad_leading(Integer.to_string(&1, 16), 2, "0"))
 
   defp start_device(opts \\ []) do
-    spec = {CecPlayback, [path: env("CEC_TEST_PLAYBACK"), osd_name: @adapter_osd_name, subscriber: self()] ++ opts}
+    spec =
+      {CecPlayback,
+       [path: env("CEC_TEST_PLAYBACK"), osd_name: @adapter_osd_name, subscriber: self()] ++ opts}
+
     start_supervised!(Supervisor.child_spec(spec, id: make_ref()))
   end
 
@@ -267,7 +276,11 @@ defmodule CecPlayback.VividTest do
     {:ok, again} =
       eventually(
         fn ->
-          case CecPlayback.start(path: env("CEC_TEST_PLAYBACK"), osd_name: @adapter_osd_name, subscriber: self()) do
+          case CecPlayback.start(
+                 path: env("CEC_TEST_PLAYBACK"),
+                 osd_name: @adapter_osd_name,
+                 subscriber: self()
+               ) do
             {:ok, pid} -> {:ok, pid}
             {:error, %CecPlayback.Error{errno: :ebusy}} -> nil
           end

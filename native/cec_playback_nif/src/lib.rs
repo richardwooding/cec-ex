@@ -5,10 +5,12 @@
 //! `CecPlayback.Native` wrap it.
 //!
 //! Threading: [`open`] opens the adapter on a dirty IO scheduler, then runs
-//! [`Device::run`] on a dedicated thread. That thread sends each event to
-//! the owner process (the `CecPlayback` GenServer) as
-//! `{:cec_playback_native, event}` with [`OwnedEnv::send_and_clear`], so it
-//! never waits for the BEAM. [`close`] stops it with the crate's
+//! [`Device::run`] on a dedicated thread. Events (from that thread, or from
+//! `one_touch_play` on a dirty scheduler) go through a channel to a mailer
+//! thread, which sends each to the owner process (the `CecPlayback`
+//! GenServer) as `{:cec_playback_native, event}` with
+//! [`OwnedEnv::send_and_clear`] (which may not be called on a scheduler
+//! thread); nothing waits for the BEAM. [`close`] stops it with the crate's
 //! [`StopToken`] and joins it: the thread returns within `POLL_INTERVAL`
 //! (250 ms), and once `close` returns the file descriptor is closed.
 //!

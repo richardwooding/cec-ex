@@ -351,14 +351,14 @@ defmodule CecPlaybackTest do
       assert {:error, %Error{code: :closed}} = CecPlayback.standby_tv(cec)
     end
 
-    test "an adapter failure sends {:error, error} then :closed, and stops with {:shutdown, error}" do
+    test "an adapter failure sends {:error, error} then :closed, and exits with the error" do
       {bus, path} = Native.mock_new()
       {:ok, cec} = CecPlayback.start(path: path, subscriber: self())
       ref = Process.monitor(cec)
       Native.mock_fail(bus)
       assert [{:error, %Error{code: :device} = error}, :closed] = next_events(cec, 2)
       assert error.message == "cec: device error"
-      assert_receive {:DOWN, ^ref, :process, ^cec, {:shutdown, ^error}}
+      assert_receive {:DOWN, ^ref, :process, ^cec, ^error}
       assert :ok = CecPlayback.close(cec)
     end
 
@@ -379,7 +379,7 @@ defmodule CecPlaybackTest do
                CecPlayback.child_spec(name: MyCEC)
 
       assert %{id: :x} = CecPlayback.child_spec(id: :x, name: MyCEC)
-      assert %{id: CecPlayback} = CecPlayback.child_spec([])
+      assert %{id: CecPlayback, restart: :transient} = CecPlayback.child_spec([])
     end
 
     test "when the linked parent exits, the device closes the adapter before exiting" do
