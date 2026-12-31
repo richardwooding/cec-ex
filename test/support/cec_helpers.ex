@@ -4,16 +4,21 @@ defmodule CecPlayback.TestHelpers do
 
   @tv 0
   @playback 4
+  @audio_system 5
   @broadcast 15
 
   def tv, do: @tv
   def playback, do: @playback
+  def audio_system, do: @audio_system
   def broadcast, do: @broadcast
 
   @opcodes %{
     feature_abort: 0x00,
     image_view_on: 0x04,
     standby: 0x36,
+    set_system_audio_mode: 0x72,
+    give_system_audio_mode_status: 0x7D,
+    system_audio_mode_status: 0x7E,
     user_control_pressed: 0x44,
     user_control_released: 0x45,
     give_osd_name: 0x46,

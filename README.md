@@ -41,13 +41,17 @@ a media player needs:
 - **Active source:** `:active_source` / `:inactive_source` when the TV
   switches to or away from your input; `CecPlayback.active?/1` is the
   current state.
+- **Volume:** `CecPlayback.volume_up/1`, `volume_down/1` and `mute/1`
+  press and release the volume keys on the audio system, or on the TV when
+  there is none (see [Volume](#volume)).
 - **Connection:** `:connected` / `:disconnected` as the HDMI link comes and
   goes (the TV is turned off and on, the cable is replugged).
 - Answers the TV's queries: OSD name (the name the TV shows for your
   device), power status and menu status, and feature-aborts the rest.
 
-It isn't a full libcec replacement: no recording devices, tuners, audio
-systems or bus scanning.
+It isn't a full libcec replacement: no recording devices, tuners or bus
+scanning, and audio-system support stops at the volume keys (no System
+Audio Control, no volume level or mute status).
 
 ## Example
 
@@ -129,16 +133,19 @@ monitors its owner and closes the adapter within about 250 ms.
 
 | Function | What it does |
 | --- | --- |
-| `start_link(opts)`, `start(opts)`, `child_spec(opts)` | Open the adapter and start the device. Options: `:path` (default `"/dev/cec0"`), `:osd_name`, `:wake_tv` (default `false`), `:subscriber` (a pid or registered name, or a list), and GenServer options such as `:name`. Return `{:error, %CecPlayback.Error{}}` if the adapter can't be opened. |
+| `start_link(opts)`, `start(opts)`, `child_spec(opts)` | Open the adapter and start the device. Options: `:path` (default `"/dev/cec0"`), `:osd_name`, `:wake_tv` (default `false`), `:volume_target` (`:auto`, the default, `:tv` or `:audio_system`), `:subscriber` (a pid or registered name, or a list), and GenServer options such as `:name`. Return `{:error, %CecPlayback.Error{}}` if the adapter can't be opened. |
 | `subscribe(cec, pid \\ self())`, `unsubscribe(cec, pid \\ self())` | Add or remove a subscriber. Subscribers are monitored and dropped when they exit. |
 | `one_touch_play(cec)` | Wake the TV (`<Image View On>`) and become the active source (`<Active Source>`); subscribers get `:active_source`. |
 | `standby_tv(cec)` | Ask the TV to go to standby (`<Standby>`). |
+| `volume_up(cec)`, `volume_down(cec)`, `mute(cec)` | Press and release a volume key on the audio system or the TV (see [Volume](#volume)). |
+| `audio_system_present?(cec)` | Whether an audio system (logical address 5) has been seen on the bus. |
 | `active?(cec)` | Whether this device is the active source. |
 | `state(cec)` | `%CecPlayback.State{connected: true, physical_address: {1, 0, 0, 0}, logical_address: 4}`; also `connected?/1`, `physical_address/1`, `logical_address/1`. |
 | `osd_name(cec)` | The name the TV shows. |
 | `close(cec)` | Stop the device, close the adapter and stop the process. Returns within about 250 ms, after subscribers get `:closed`. Idempotent. |
 
-`one_touch_play/1` and `standby_tv/1` return `:ok`, or
+`one_touch_play/1`, `standby_tv/1`, `volume_up/1`, `volume_down/1` and
+`mute/1` return `:ok`, or
 `{:error, %CecPlayback.Error{code: :closed}}` once the device has stopped.
 
 Each subscriber receives `{:cec_playback, pid, event}`, where `pid` is the
@@ -152,6 +159,32 @@ Each subscriber receives `{:cec_playback, pid, event}`, where `pid` is the
 | `:connected`, `:disconnected` | A TV is present and an address claimed, or not any more. |
 | `{:error, %CecPlayback.Error{}}` | The adapter failed; `:closed` follows. |
 | `:closed` | The device has stopped and released the adapter. Sent once, last. |
+
+### Volume
+
+`volume_up/1`, `volume_down/1` and `mute/1` each send `<User Control
+Pressed>` with the key (Volume Up, Volume Down or Mute), then `<User
+Control Released>`, as a remote would. Mute is a toggle. Like
+`standby_tv/1`, they don't wait for an answer.
+
+Where the keys go follows the CEC specification: to the audio system
+(logical address 5, an AV receiver or soundbar) if one is on the bus,
+otherwise to the TV (address 0), which usually passes them on to an ARC
+soundbar itself. The device learns of an audio system from any message
+the audio system sends, and asks once each time it connects (`<Give
+System Audio Mode Status>` to address 5). `audio_system_present?/1` says
+whether it has seen one; losing the HDMI link forgets it. The
+`:volume_target` option overrides the choice: `:auto` (the default), `:tv`
+or `:audio_system`.
+
+```elixir
+{:ok, cec} = CecPlayback.start_link(volume_target: :tv)
+:ok = CecPlayback.volume_up(cec)
+```
+
+Caveat: this follows the CEC specification but hasn't been tried against
+a real TV or soundbar yet, and TVs and soundbars differ in what they
+accept. If the keys do nothing, try the other target.
 
 ### Errors
 
@@ -281,7 +314,9 @@ Raspberry Pi. The tests cover the address claim and `:connected`, the TV's
 queries (OSD name, power status, menu status, physical address), remote
 keys, One Touch Play and `wake_tv`, `standby_tv/1` (without a `:standby`
 event of its own), standby from the TV, Set Stream Path / Routing Change /
-Active Source, `close/1` releasing the adapter, the NIF releasing it when
+Active Source, the volume keys (to the TV, and to an audio system the
+emulator claims as a second logical address), `close/1` releasing the
+adapter, the NIF releasing it when
 the process is killed, and hotplug.
 
 They are tagged `:vivid` and excluded unless these are set:

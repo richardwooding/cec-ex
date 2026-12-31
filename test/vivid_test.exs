@@ -22,6 +22,7 @@ defmodule CecPlayback.VividTest do
 
   @tv 0
   @playback 4
+  @audio_system 5
   @broadcast 15
   # The bus is slow (~100 ms a frame): how long to wait for anything that
   # should happen "now".
@@ -59,8 +60,10 @@ defmodule CecPlayback.VividTest do
 
   ## The TV side, with helpers modelled on cec-rs's vivid tests.
 
-  defp tv_open do
-    case Native.vivid_open(env("CEC_TEST_TV")) do
+  # With audio_system, the TV adapter also claims logical address 5 as an
+  # audio system.
+  defp tv_open(audio_system \\ false) do
+    case Native.vivid_open(env("CEC_TEST_TV"), audio_system) do
       {:error, reason} ->
         flunk("vivid TV: #{reason}")
 
@@ -70,8 +73,10 @@ defmodule CecPlayback.VividTest do
     end
   end
 
-  defp tv_send(tv, op, to, operands \\ <<>>) do
-    f = frame(@tv, to, op, operands)
+  defp tv_send(tv, op, to, operands \\ <<>>), do: tv_send_from(tv, @tv, op, to, operands)
+
+  defp tv_send_from(tv, from, op, to, operands) do
+    f = frame(from, to, op, operands)
     assert Native.vivid_transmit(tv, f) == true, "TV: #{hex(f)} was not acked"
   end
 
@@ -223,6 +228,40 @@ defmodule CecPlayback.VividTest do
     tv_expect(tv, @playback, @tv, :image_view_on)
     assert tv_expect(tv, @playback, @broadcast, :active_source) == <<0x10, 0x00>>
     assert next_events(cec, 2, @timeout) == [:connected, :active_source]
+  end
+
+  # Expects the pressed/released pair a volume function sends.
+  defp expect_volume_key(tv, to, key) do
+    assert tv_expect(tv, @playback, to, :user_control_pressed) == <<Key.code(key)>>
+    assert tv_expect(tv, @playback, to, :user_control_released) == <<>>
+  end
+
+  test "volume keys reach the TV when there is no audio system" do
+    {tv, cec} = start()
+    refute CecPlayback.audio_system_present?(cec)
+    :ok = CecPlayback.volume_up(cec)
+    expect_volume_key(tv, @tv, :volume_up)
+    :ok = CecPlayback.volume_down(cec)
+    expect_volume_key(tv, @tv, :volume_down)
+    :ok = CecPlayback.mute(cec)
+    expect_volume_key(tv, @tv, :mute)
+    # The kernel echoes our own frames; they must not become key events.
+    tv_sync(tv)
+    assert flush_events(cec) == [], "volume keys produced events"
+  end
+
+  test "volume keys reach an audio system that answers on connect" do
+    tv = tv_open(true)
+    cec = start_device()
+    assert_receive {:cec_playback, ^cec, :connected}, @timeout
+    tv_expect(tv, @playback, @audio_system, :give_system_audio_mode_status)
+    tv_send_from(tv, @audio_system, :system_audio_mode_status, @playback, <<0x01>>)
+    tv_sync(tv)
+    assert CecPlayback.audio_system_present?(cec)
+    :ok = CecPlayback.volume_up(cec)
+    expect_volume_key(tv, @audio_system, :volume_up)
+    :ok = CecPlayback.mute(cec)
+    expect_volume_key(tv, @audio_system, :mute)
   end
 
   test "standby from the TV, directed and broadcast" do

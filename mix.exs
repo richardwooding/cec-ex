@@ -1,7 +1,7 @@
 defmodule CecPlayback.MixProject do
   use Mix.Project
 
-  @version "0.1.0"
+  @version "0.1.1"
   @source_url "https://github.com/richardwooding/cec-ex"
 
   def project do
@@ -14,7 +14,7 @@ defmodule CecPlayback.MixProject do
       deps: deps(),
       description:
         "A small HDMI-CEC playback device for Linux on the kernel CEC framework (/dev/cecN): " <>
-          "remote keys, One Touch Play, standby. No libcec. Precompiled Rust NIF.",
+          "remote keys, One Touch Play, standby, volume keys. No libcec. Precompiled Rust NIF.",
       package: package(),
       docs: docs(),
       name: "CecPlayback",

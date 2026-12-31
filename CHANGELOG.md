@@ -7,6 +7,24 @@ break the API).
 
 ## [Unreleased]
 
+## [0.1.1]
+
+### Added
+
+- Volume: `volume_up/1`, `volume_down/1` and `mute/1` press and release the
+  volume keys (`<User Control Pressed>` then `<User Control Released>`).
+  They go to the audio system (logical address 5) if one has been seen on
+  the bus, otherwise to the TV. The `:volume_target` option (`:auto`, the
+  default, `:tv` or `:audio_system`) overrides that. Follows the CEC
+  specification; not yet tried against a real TV or soundbar.
+- `audio_system_present?/1`: whether a message from logical address 5 has
+  been received since the HDMI link came up. On connect the device now
+  sends `<Give System Audio Mode Status>` to address 5 to find out.
+
+### Changed
+
+- Built on cec-playback 0.1.3, which provides the volume support.
+
 ## [0.1.0]
 
 ### Added
@@ -26,5 +44,6 @@ break the API).
   (glibc and musl) and 32-bit ARM (`arm-unknown-linux-gnueabihf`), and for
   macOS, where `start_link/1` returns `code: :unsupported`.
 
-[Unreleased]: https://github.com/richardwooding/cec-ex/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/richardwooding/cec-ex/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/richardwooding/cec-ex/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/richardwooding/cec-ex/releases/tag/v0.1.0
