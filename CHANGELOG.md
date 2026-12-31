@@ -23,7 +23,7 @@ break the API).
 
 ### Changed
 
-- Built on cec-playback 0.1.3, which provides the volume support.
+- Built on cec-playback 0.2.0, which provides the volume support.
 
 ## [0.1.0]
 

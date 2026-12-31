@@ -26,7 +26,7 @@ nif_version_2_16 = ["rustler/nif_version_2_16"]
 nif_version_2_17 = ["rustler/nif_version_2_17"]
 
 [dependencies]
-cec-playback = "0.1.3"
+cec-playback = "0.2.0"
 rustler = "0.39.0"
 
 [target.'cfg(unix)'.dependencies]
