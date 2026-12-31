@@ -1,0 +1,11 @@
+# A cdylib for musl needs a dynamically linked C runtime.
+# See https://github.com/rust-lang/rust/issues/59302
+[target.'cfg(target_env = "musl")']
+rustflags = ["-C", "target-feature=-crt-static"]
+
+# NIFs resolve the enif_* symbols from the BEAM at load time.
+[target.x86_64-apple-darwin]
+rustflags = ["-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]
+
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]

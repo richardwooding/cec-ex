@@ -1,0 +1,38 @@
+[package]
+name = "cec_playback_nif"
+version = "0.1.0"
+edition = "2021"
+description = "Rustler NIF for the cec_playback Hex package: Elixir bindings for the cec-playback crate"
+license = "MIT"
+repository = "https://github.com/richardwooding/cec-ex"
+publish = false
+
+[lib]
+name = "cec_playback_nif"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[features]
+default = []
+# Test-only NIFs (a mock transport, a vivid TV emulator and the key table),
+# built only when the Elixir test suite compiles the crate (config/test.exs).
+# Never enabled in the precompiled release NIFs.
+# cec-playback's `abi` feature gives the vivid TV the kernel ABI.
+test-helpers = ["cec-playback/abi"]
+# NIF API versions, for rustler-precompiled-action. The releases target 2.15
+# (rustler's default), which loads on every OTP that Elixir 1.16+ runs on.
+nif_version_2_15 = ["rustler/nif_version_2_15"]
+nif_version_2_16 = ["rustler/nif_version_2_16"]
+nif_version_2_17 = ["rustler/nif_version_2_17"]
+
+[dependencies]
+cec-playback = "0.1.2"
+rustler = "0.39.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+lto = true
+strip = "symbols"
+codegen-units = 1

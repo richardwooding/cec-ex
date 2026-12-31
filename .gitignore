@@ -1,0 +1,16 @@
+/_build/
+/cover/
+/deps/
+/doc/
+/.fetch
+erl_crash.dump
+*.ez
+/cec_playback-*.tar
+/cec_playback-*/
+/tmp/
+/priv/native/
+/native/cec_playback_nif/target/
+# The checksum file is generated at release time and published with the
+# Hex package (see RELEASING.md); it is not tracked.
+checksum-*.exs
+.DS_Store
