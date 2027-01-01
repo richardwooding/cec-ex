@@ -18,11 +18,12 @@ use std::time::{Duration, Instant};
 
 use cec_playback::abi::{
     CecEvent, CecLogAddrs, CecMsg, V4l2Control, CEC_ADAP_G_LOG_ADDRS, CEC_ADAP_S_LOG_ADDRS,
-    CEC_DQEVENT, CEC_LOG_ADDR_INVALID, CEC_LOG_ADDR_TYPE_AUDIOSYSTEM, CEC_LOG_ADDR_TYPE_TV,
+    CEC_DQEVENT, CEC_LOG_ADDRS_FL_ALLOW_UNREG_FALLBACK, CEC_LOG_ADDR_INVALID,
+    CEC_LOG_ADDR_TYPE_AUDIOSYSTEM, CEC_LOG_ADDR_TYPE_PLAYBACK, CEC_LOG_ADDR_TYPE_TV,
     CEC_MAX_MSG_SIZE, CEC_MODE_FOLLOWER, CEC_MODE_INITIATOR, CEC_OP_ALL_DEVTYPE_AUDIOSYSTEM,
-    CEC_OP_ALL_DEVTYPE_TV, CEC_OP_CEC_VERSION_1_4, CEC_OP_PRIM_DEVTYPE_AUDIOSYSTEM,
-    CEC_OP_PRIM_DEVTYPE_TV, CEC_RECEIVE, CEC_S_MODE, CEC_TRANSMIT, CEC_TX_STATUS_OK,
-    CEC_VENDOR_ID_NONE, VIDIOC_S_CTRL,
+    CEC_OP_ALL_DEVTYPE_PLAYBACK, CEC_OP_ALL_DEVTYPE_TV, CEC_OP_CEC_VERSION_1_4,
+    CEC_OP_PRIM_DEVTYPE_AUDIOSYSTEM, CEC_OP_PRIM_DEVTYPE_PLAYBACK, CEC_OP_PRIM_DEVTYPE_TV,
+    CEC_RECEIVE, CEC_S_MODE, CEC_TRANSMIT, CEC_TX_STATUS_OK, CEC_VENDOR_ID_NONE, VIDIOC_S_CTRL,
 };
 use rustler::{Atom, Binary, Env, NewBinary, NifResult, Resource, ResourceArc};
 
@@ -46,21 +47,28 @@ fn fail(msg: String) -> rustler::Error {
     rustler::Error::Term(Box::new(msg))
 }
 
+/// How long [`vivid_open`] keeps trying for the TV's addresses.
+const CLAIM_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Claims logical address 0 as a TV (and, with `audio_system`, 5 as an
 /// audio system on the same adapter), starting from scratch so that the
-/// test doesn't depend on what an earlier run left configured.
-fn claim(fd: RawFd, audio_system: bool) -> NifResult<()> {
+/// test doesn't depend on what an earlier run left configured. With a
+/// `vendor_id` the kernel broadcasts it in `<Device Vendor ID>` and
+/// answers `<Give Device Vendor ID>` with it; without one it
+/// feature-aborts that query. `Ok(Some(problem))` if the kernel handed out
+/// other addresses.
+fn claim(fd: RawFd, audio_system: bool, vendor_id: u32) -> io::Result<Option<String>> {
     let mut mode = CEC_MODE_INITIATOR | CEC_MODE_FOLLOWER;
     // SAFETY: CEC_S_MODE takes a __u32.
-    unsafe { ioctl(fd, CEC_S_MODE, &mut mode) }.map_err(|e| err("set mode", e))?;
+    unsafe { ioctl(fd, CEC_S_MODE, &mut mode) }?;
     let mut none = CecLogAddrs::default();
     // SAFETY: CEC_ADAP_S_LOG_ADDRS reads and writes a struct cec_log_addrs.
-    unsafe { ioctl(fd, CEC_ADAP_S_LOG_ADDRS, &mut none) }.map_err(|e| err("clear addrs", e))?;
+    unsafe { ioctl(fd, CEC_ADAP_S_LOG_ADDRS, &mut none) }?;
     let mut la = CecLogAddrs {
         log_addr: [CEC_LOG_ADDR_INVALID; 4],
         cec_version: CEC_OP_CEC_VERSION_1_4,
         num_log_addrs: 1,
-        vendor_id: CEC_VENDOR_ID_NONE,
+        vendor_id,
         ..CecLogAddrs::default()
     };
     la.osd_name[..2].copy_from_slice(b"TV");
@@ -74,20 +82,17 @@ fn claim(fd: RawFd, audio_system: bool) -> NifResult<()> {
         la.all_device_types[1] = CEC_OP_ALL_DEVTYPE_AUDIOSYSTEM;
     }
     // SAFETY: as above. Blocking fd: returns when the claim is done.
-    unsafe { ioctl(fd, CEC_ADAP_S_LOG_ADDRS, &mut la) }.map_err(|e| err("claim", e))?;
-    if la.log_addr[0] != 0 {
-        return Err(fail(format!(
-            "vivid TV: got logical address {}, not 0",
-            la.log_addr[0]
-        )));
-    }
-    if audio_system && la.log_addr[1] != 5 {
-        return Err(fail(format!(
-            "vivid TV: got audio system address {}, not 5",
+    unsafe { ioctl(fd, CEC_ADAP_S_LOG_ADDRS, &mut la) }?;
+    Ok(if la.log_addr[0] != 0 {
+        Some(format!("got logical address {}, not 0", la.log_addr[0]))
+    } else if audio_system && la.log_addr[1] != 5 {
+        Some(format!(
+            "got audio system address {}, not 5",
             la.log_addr[1]
-        )));
-    }
-    Ok(())
+        ))
+    } else {
+        None
+    })
 }
 
 /// The TV side of a vivid pair, at logical address 0.
@@ -108,18 +113,45 @@ impl VividTv {
 }
 
 /// Opens the vivid HDMI input's CEC node and claims the TV address (and 5
-/// as an audio system too, with `audio_system`).
+/// as an audio system too, with `audio_system`), with `vendor_id` or, for
+/// nil, none. The configuration outlives the fd: a test that gives the TV
+/// a vendor ID opens it again without one when it is done.
+///
+/// Right after the playback adapter has re-claimed its address (after a
+/// `match_tv_vendor` test), the TV's claim of 0 can fall back to 14 for a
+/// while, and attempts 50 ms apart keep failing; the kernel also refuses
+/// with EBUSY while it is still claiming. So it tries again, 250 ms apart,
+/// for up to `CLAIM_TIMEOUT`, starting each attempt from a fresh fd.
 #[rustler::nif(schedule = "DirtyIo")]
-fn vivid_open(path: String, audio_system: bool) -> NifResult<ResourceArc<VividTv>> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&path)
-        .map_err(|e| err(&format!("open {path}"), e))?;
-    claim(file.as_raw_fd(), audio_system)?;
-    Ok(ResourceArc::new(VividTv {
-        file: Mutex::new(Some(file)),
-    }))
+fn vivid_open(
+    path: String,
+    audio_system: bool,
+    vendor_id: Option<u32>,
+) -> NifResult<ResourceArc<VividTv>> {
+    let vendor_id = vendor_id.unwrap_or(CEC_VENDOR_ID_NONE);
+    let deadline = Instant::now() + CLAIM_TIMEOUT;
+    loop {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|e| err(&format!("open {path}"), e))?;
+        let problem = match claim(file.as_raw_fd(), audio_system, vendor_id) {
+            Ok(None) => {
+                return Ok(ResourceArc::new(VividTv {
+                    file: Mutex::new(Some(file)),
+                }))
+            }
+            Ok(Some(problem)) => problem,
+            Err(e) if e.raw_os_error() == Some(libc::EBUSY) => format!("claim: {e}"),
+            Err(e) => return Err(err("claim", e)),
+        };
+        drop(file);
+        if Instant::now() > deadline {
+            return Err(fail(format!("vivid TV: {problem}")));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 /// Sends a frame (header, opcode, operands); returns whether the
@@ -233,4 +265,77 @@ fn vivid_log_addr_mask(path: String) -> NifResult<u16> {
     unsafe { ioctl(f.as_raw_fd(), CEC_ADAP_G_LOG_ADDRS, &mut la) }
         .map_err(|e| err("get addrs", e))?;
     Ok(la.log_addr_mask)
+}
+
+/// A CEC adapter's configuration: `{vendor_id | nil, [logical_address]}`.
+#[rustler::nif(schedule = "DirtyIo")]
+fn vivid_log_addrs(path: String) -> NifResult<(Option<u32>, Vec<u8>)> {
+    let f = File::open(&path).map_err(|e| err(&format!("open {path}"), e))?;
+    let mut la = CecLogAddrs::default();
+    // SAFETY: CEC_ADAP_G_LOG_ADDRS writes a struct cec_log_addrs.
+    unsafe { ioctl(f.as_raw_fd(), CEC_ADAP_G_LOG_ADDRS, &mut la) }
+        .map_err(|e| err("get addrs", e))?;
+    let n = usize::from(la.num_log_addrs).min(la.log_addr.len());
+    Ok((
+        (la.vendor_id != CEC_VENDOR_ID_NONE).then_some(la.vendor_id),
+        la.log_addr[..n].to_vec(),
+    ))
+}
+
+/// Leaves the playback adapter at `path` claimed as logical address 4 with
+/// no vendor ID and `osd_name`, the configuration `Adapter::open` asks for,
+/// after a test that re-claimed it with a vendor ID. Claiming right after
+/// an address was dropped can find vivid still answering polls for it, so
+/// the claim falls back to the next playback address (8): claim again
+/// until it lands on 4. The kernel refuses with EBUSY while it is still
+/// claiming; that is retried too. The fd is blocking, so each
+/// `CEC_ADAP_S_LOG_ADDRS` waits for its claim. (Go's `restorePlayback`.)
+#[rustler::nif(schedule = "DirtyIo")]
+fn vivid_restore_playback(path: String, osd_name: String, timeout_ms: u64) -> NifResult<Atom> {
+    let f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|e| err(&format!("open {path}"), e))?;
+    let fd = f.as_raw_fd();
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        let mut cur = CecLogAddrs::default();
+        // SAFETY: CEC_ADAP_G_LOG_ADDRS writes a struct cec_log_addrs.
+        unsafe { ioctl(fd, CEC_ADAP_G_LOG_ADDRS, &mut cur) }.map_err(|e| err("get addrs", e))?;
+        if cur.num_log_addrs == 1 && cur.log_addr[0] == 4 && cur.vendor_id == CEC_VENDOR_ID_NONE {
+            return Ok(rustler::types::atom::ok());
+        }
+        if Instant::now() > deadline {
+            return Err(fail(format!(
+                "playback: could not restore logical address 4 with no vendor ID (have {}, vendor {:#x})",
+                cur.log_addr[0], cur.vendor_id
+            )));
+        }
+        let mut none = CecLogAddrs::default();
+        let mut la = CecLogAddrs {
+            log_addr: [CEC_LOG_ADDR_INVALID; 4],
+            cec_version: CEC_OP_CEC_VERSION_1_4,
+            num_log_addrs: 1,
+            vendor_id: CEC_VENDOR_ID_NONE,
+            flags: CEC_LOG_ADDRS_FL_ALLOW_UNREG_FALLBACK,
+            ..CecLogAddrs::default()
+        };
+        let name = osd_name.as_bytes();
+        let n = name.len().min(14);
+        la.osd_name[..n].copy_from_slice(&name[..n]);
+        la.primary_device_type[0] = CEC_OP_PRIM_DEVTYPE_PLAYBACK;
+        la.log_addr_type[0] = CEC_LOG_ADDR_TYPE_PLAYBACK;
+        la.all_device_types[0] = CEC_OP_ALL_DEVTYPE_PLAYBACK;
+        // SAFETY: CEC_ADAP_S_LOG_ADDRS reads and writes a struct cec_log_addrs.
+        let r = unsafe { ioctl(fd, CEC_ADAP_S_LOG_ADDRS, &mut none) }
+            // SAFETY: as above.
+            .and_then(|()| unsafe { ioctl(fd, CEC_ADAP_S_LOG_ADDRS, &mut la) });
+        match r {
+            Ok(()) => {}
+            Err(e) if e.raw_os_error() == Some(libc::EBUSY) => {}
+            Err(e) => return Err(err("set addrs", e)),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

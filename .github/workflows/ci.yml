@@ -100,7 +100,7 @@ jobs:
           mix compile
           mix run --no-start -e '
             false = CecPlayback.Native.test_helpers()
-            {:error, %CecPlayback.Error{} = e} = CecPlayback.start(path: "/dev/cec-does-not-exist")
+            {:error, %CecPlayback.Error{} = e} = CecPlayback.start(path: "/dev/cec-does-not-exist", match_tv_vendor: true)
             {:error, %CecPlayback.Error{code: code}} = CecPlayback.read_phys_addr("/dev/cec-does-not-exist")
             true = code == e.code
             IO.puts("release NIF loaded on #{:erlang.system_info(:system_architecture)}: #{Exception.message(e)}")

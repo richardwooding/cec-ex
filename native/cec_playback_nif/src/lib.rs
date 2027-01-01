@@ -288,7 +288,8 @@ fn volume_target(a: Atom) -> NifResult<VolumeTarget> {
 }
 
 /// Opens the adapter at `path` and starts the device thread, which sends
-/// events to `owner`. Returns `{:ok, resource}` or `{:error, map}`.
+/// events to `owner`. Returns `{:ok, resource}` or `{:error, map}`. The
+/// options are cec-playback's `Options` fields, in their order.
 #[rustler::nif(schedule = "DirtyIo")]
 fn open<'a>(
     env: Env<'a>,
@@ -296,6 +297,7 @@ fn open<'a>(
     osd_name: String,
     wake_tv: bool,
     volume_target: Atom,
+    match_tv_vendor: bool,
     owner: LocalPid,
 ) -> NifResult<Term<'a>> {
     let volume_target = self::volume_target(volume_target)?;
@@ -305,11 +307,10 @@ fn open<'a>(
     };
     let stop = StopToken::new();
     let (tx, rx) = mpsc::channel();
-    let options = Options {
-        wake_tv,
-        volume_target,
-        ..Options::default()
-    };
+    let options = Options::default()
+        .with_wake_tv(wake_tv)
+        .with_volume_target(volume_target)
+        .with_match_tv_vendor(match_tv_vendor);
     let device = Arc::new(Device::new(transport, options, Sink(tx.clone())));
 
     let resource = ResourceArc::new(DeviceResource {
@@ -422,6 +423,14 @@ fn osd_name(resource: ResourceArc<DeviceResource>) -> String {
     resource.osd_name.clone()
 }
 
+/// The TV's vendor ID from its `<Device Vendor ID>` (asked for on each
+/// connect, forgotten on disconnect), or nil until the TV has answered or
+/// if the device is closed.
+#[rustler::nif]
+fn tv_vendor_id(resource: ResourceArc<DeviceResource>) -> Option<u32> {
+    resource.device().and_then(|d| d.tv_vendor_id())
+}
+
 /// `{connected, physical_address | nil, logical_address | nil}`, with the
 /// physical address as a 16-bit integer (`0x1000` is 1.0.0.0).
 #[rustler::nif]
@@ -461,6 +470,20 @@ fn key_names() -> Vec<(String, u8)> {
         .iter()
         .filter_map(|k| Some((k.name()?.to_owned(), k.code())))
         .collect()
+}
+
+/// cec-playback's vendor ID constants, as `{name, id}`, which a test
+/// checks `CecPlayback.Vendor` against. Test builds only.
+#[cfg(feature = "test-helpers")]
+#[rustler::nif]
+fn vendor_ids() -> Vec<(&'static str, u32)> {
+    vec![
+        ("samsung", cec_playback::VENDOR_SAMSUNG),
+        ("toshiba", cec_playback::VENDOR_TOSHIBA),
+        ("philips", cec_playback::VENDOR_PHILIPS),
+        ("lg", cec_playback::VENDOR_LG),
+        ("panasonic", cec_playback::VENDOR_PANASONIC),
+    ]
 }
 
 /// Whether this NIF was built with the test helpers.

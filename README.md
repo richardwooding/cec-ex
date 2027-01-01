@@ -46,6 +46,9 @@ a media player needs:
   there is none (see [Volume](#volume)).
 - **Connection:** `:connected` / `:disconnected` as the HDMI link comes and
   goes (the TV is turned off and on, the cable is replugged).
+- **TV brands:** Samsung, Toshiba, Philips, LG and Panasonic TVs' own ways
+  of sending remote keys and handshakes, following libcec (see
+  [TV brands](#tv-brands)).
 - Answers the TV's queries: OSD name (the name the TV shows for your
   device), power status and menu status, and feature-aborts the rest.
 
@@ -133,7 +136,7 @@ monitors its owner and closes the adapter within about 250 ms.
 
 | Function | What it does |
 | --- | --- |
-| `start_link(opts)`, `start(opts)`, `child_spec(opts)` | Open the adapter and start the device. Options: `:path` (default `"/dev/cec0"`), `:osd_name`, `:wake_tv` (default `false`), `:volume_target` (`:auto`, the default, `:tv` or `:audio_system`), `:subscriber` (a pid or registered name, or a list), and GenServer options such as `:name`. Return `{:error, %CecPlayback.Error{}}` if the adapter can't be opened. |
+| `start_link(opts)`, `start(opts)`, `child_spec(opts)` | Open the adapter and start the device. Options: `:path` (default `"/dev/cec0"`), `:osd_name`, `:wake_tv` (default `false`), `:volume_target` (`:auto`, the default, `:tv` or `:audio_system`), `:match_tv_vendor` (default `false`; see [TV brands](#tv-brands)), `:subscriber` (a pid or registered name, or a list), and GenServer options such as `:name`. Return `{:error, %CecPlayback.Error{}}` if the adapter can't be opened. |
 | `subscribe(cec, pid \\ self())`, `unsubscribe(cec, pid \\ self())` | Add or remove a subscriber. Subscribers are monitored and dropped when they exit. |
 | `one_touch_play(cec)` | Wake the TV (`<Image View On>`) and become the active source (`<Active Source>`); subscribers get `:active_source`. |
 | `standby_tv(cec)` | Ask the TV to go to standby (`<Standby>`). |
@@ -142,11 +145,12 @@ monitors its owner and closes the adapter within about 250 ms.
 | `active?(cec)` | Whether this device is the active source. |
 | `state(cec)` | `%CecPlayback.State{connected: true, physical_address: {1, 0, 0, 0}, logical_address: 4}`; also `connected?/1`, `physical_address/1`, `logical_address/1`. |
 | `osd_name(cec)` | The name the TV shows. |
+| `tv_vendor_id(cec)` | The TV's vendor ID, `{:ok, 0x00E091}`, or `{:ok, nil}` until the TV has answered; compare with `CecPlayback.Vendor.lg/0` and the rest (see [TV brands](#tv-brands)). |
 | `read_phys_addr(path)` | A device node's physical address, `{:ok, {1, 0, 0, 0}}` or `{:ok, nil}` when no TV is on that port, read without starting a device or claiming anything (see [Which HDMI port?](#which-hdmi-port)). |
 | `close(cec)` | Stop the device, close the adapter and stop the process. Returns within about 250 ms, after subscribers get `:closed`. Idempotent. |
 
 `one_touch_play/1`, `standby_tv/1`, `volume_up/1`, `volume_down/1` and
-`mute/1` return `:ok`, or
+`mute/1` return `:ok` (`tv_vendor_id/1` returns `{:ok, id}`), or
 `{:error, %CecPlayback.Error{code: :closed}}` once the device has stopped.
 
 Each subscriber receives `{:cec_playback, pid, event}`, where `pid` is the
@@ -208,6 +212,52 @@ or `:audio_system`.
 Caveat: this follows the CEC specification but hasn't been tried against
 a real TV or soundbar yet, and TVs and soundbars differ in what they
 accept. If the keys do nothing, try the other target.
+
+### TV brands
+
+Some TVs send remote keys, or expect a handshake, in their own
+vendor-specific way. The device asks the TV for its vendor ID each time
+it connects (`tv_vendor_id/1` reports it, as `{:ok, id}` to compare with
+`CecPlayback.Vendor.lg/0`, `samsung/0` and so on, or `{:ok, nil}` until
+the TV answers; `CecPlayback.Vendor.name/1` turns it into `:lg`,
+`:samsung`...) and handles these, following
+[libcec](https://github.com/Pulse-Eight/libcec)'s vendor handlers:
+
+| TV | What the device does | Automatic? |
+| --- | --- | --- |
+| Samsung (Anynet+) | Reads `<Vendor Remote Button Down/Up>` as key presses and releases: Return arrives as `:back`. | Yes |
+| Toshiba | Reads the Top Menu and DVD Menu buttons, which arrive as vendor commands, as `:media_top_menu` and `:media_context_menu`. | Yes |
+| Philips | The TV repeats a held key's press without a release, and some keys (Info) keep repeating after one press. For navigation, number, colour and Exit keys a repeat becomes a release and a new press; repeats of other keys are dropped. | Yes, when the TV reports Philips |
+| LG (SimpLink) | Answers the SimpLink handshake: init, connect and power-status requests. When the TV asks to power the device on, it becomes the active source. | When the TV reports LG; the TV may only start SimpLink with `match_tv_vendor: true` |
+| Panasonic | Answers the TV's request, and its power-up broadcast, with the capabilities that enable more buttons on its remote. | When the TV reports Panasonic; may need `match_tv_vendor: true` |
+
+The `match_tv_vendor: true` option (off by default) makes the device claim
+the TV's vendor ID for an LG, Panasonic, Toshiba or Philips TV, as libcec
+does: some of these only start their handshakes with a device of their
+own brand. The adapter drops and re-claims its logical address to do so,
+which subscribers don't see as `:disconnected` and `:connected`; the
+logical address can change (vivid hands out 8 instead of 4 on that
+claim).
+
+```elixir
+{:ok, cec} = CecPlayback.start_link(osd_name: "Kiosk", match_tv_vendor: true, subscriber: self())
+```
+
+Other TVs are unaffected: without the TV reporting that vendor, these
+vendor commands are ignored as before.
+
+Only Samsung has been tried with a real TV, and that was with the Go
+library; the quirks come from the Rust crate, follow libcec's handlers
+and the Go library, and this package has been tested with them only
+against vivid, so reports are welcome. Compared with libcec this is
+simpler: an LG power-on claims the active source at once instead of
+after 3 s, the device always reports its power as on (libcec sometimes
+says standby or "turning on" to an LG), and libcec's timers and
+power-state tracking for these brands are left out. The Rust crate's
+and the Go library's extra key names for Toshiba's buttons (`TOP_MENU`,
+`DVD_MENU`) have no counterpart here: an atom can't be a second name for
+the same key, so those buttons arrive as `:media_top_menu` and
+`:media_context_menu`.
 
 ### Errors
 
@@ -340,7 +390,10 @@ event of its own), standby from the TV, Set Stream Path / Routing Change /
 Active Source, the volume keys (to the TV, and to an audio system the
 emulator claims as a second logical address), `close/1` releasing the
 adapter, the NIF releasing it when
-the process is killed, and hotplug.
+the process is killed, hotplug, and the TV brands (the emulator claims
+its address with a vendor ID: the vendor is learned, Toshiba keys, the LG
+and Panasonic handshakes, a Samsung TV getting no answer, and
+`match_tv_vendor` re-claiming with LG's ID without a disconnect).
 
 They are tagged `:vivid` and excluded unless these are set:
 
