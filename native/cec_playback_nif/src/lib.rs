@@ -437,6 +437,20 @@ fn state(resource: ResourceArc<DeviceResource>) -> (bool, Option<u16>, Option<u8
     )
 }
 
+/// Reads the physical address of the CEC device node at `path` without
+/// opening a device: cec-playback's `read_phys_addr`, which opens the node
+/// read-only, issues `CEC_ADAP_G_PHYS_ADDR` and closes it. Nothing is
+/// claimed or sent. Returns `{:ok, phys}`, with the address as a 16-bit
+/// integer (as in [`state`]) or `nil` when no TV is connected (f.f.f.f),
+/// or `{:error, map}`.
+#[rustler::nif(schedule = "DirtyIo")]
+fn read_phys_addr(env: Env, path: String) -> Term {
+    match cec_playback::read_phys_addr(&path) {
+        Ok(pa) => (atoms::ok(), (pa != PhysAddr::INVALID).then_some(pa.0)).encode(env),
+        Err(e) => (atoms::error(), encode_error(env, &e)).encode(env),
+    }
+}
+
 /// Every named key, in code order, from cec-playback's `Key::ALL`, as
 /// `{name, code}`. `scripts/gen_keys.exs` generates `CecPlayback.Key` from
 /// it, and a test checks the module still matches. Test builds only.

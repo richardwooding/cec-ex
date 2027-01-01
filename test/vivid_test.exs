@@ -339,10 +339,25 @@ defmodule CecPlayback.VividTest do
     assert next_events(cec, 1, @timeout) == [:disconnected]
     refute CecPlayback.connected?(cec)
     assert CecPlayback.physical_address(cec) == nil
+    assert CecPlayback.read_phys_addr(env("CEC_TEST_PLAYBACK")) == {:ok, nil}
     connect()
     assert next_events(cec, 1, @timeout) == [:connected]
     assert CecPlayback.physical_address(cec) == {1, 0, 0, 0}
     assert CecPlayback.logical_address(cec) == @playback
+    assert CecPlayback.read_phys_addr(env("CEC_TEST_PLAYBACK")) == {:ok, {1, 0, 0, 0}}
+  end
+
+  # The unplugged case is in the hotplug test, which waits for the link to
+  # settle after replugging.
+  test "read_phys_addr reads both sides without claiming anything" do
+    _tv = tv_open()
+    playback = env("CEC_TEST_PLAYBACK")
+    # Earlier tests leave the playback adapter with an address claimed.
+    :ok = Native.vivid_clear_log_addrs(playback)
+    assert Native.vivid_log_addr_mask(playback) == 0
+    assert CecPlayback.read_phys_addr(env("CEC_TEST_TV")) == {:ok, {0, 0, 0, 0}}
+    assert CecPlayback.read_phys_addr(playback) == {:ok, {1, 0, 0, 0}}
+    assert Native.vivid_log_addr_mask(playback) == 0, "read_phys_addr claimed a logical address"
   end
 
   @tag :hotplug

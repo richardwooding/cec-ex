@@ -142,6 +142,7 @@ monitors its owner and closes the adapter within about 250 ms.
 | `active?(cec)` | Whether this device is the active source. |
 | `state(cec)` | `%CecPlayback.State{connected: true, physical_address: {1, 0, 0, 0}, logical_address: 4}`; also `connected?/1`, `physical_address/1`, `logical_address/1`. |
 | `osd_name(cec)` | The name the TV shows. |
+| `read_phys_addr(path)` | A device node's physical address, `{:ok, {1, 0, 0, 0}}` or `{:ok, nil}` when no TV is on that port, read without starting a device or claiming anything (see [Which HDMI port?](#which-hdmi-port)). |
 | `close(cec)` | Stop the device, close the adapter and stop the process. Returns within about 250 ms, after subscribers get `:closed`. Idempotent. |
 
 `one_touch_play/1`, `standby_tv/1`, `volume_up/1`, `volume_down/1` and
@@ -159,6 +160,28 @@ Each subscriber receives `{:cec_playback, pid, event}`, where `pid` is the
 | `:connected`, `:disconnected` | A TV is present and an address claimed, or not any more. |
 | `{:error, %CecPlayback.Error{}}` | The adapter failed; `:closed` follows. |
 | `:closed` | The device has stopped and released the adapter. Sent once, last. |
+
+### Which HDMI port?
+
+A board can have more than one HDMI port, each with its own CEC device (a
+Raspberry Pi 4 has `/dev/cec0` and `/dev/cec1`). `read_phys_addr/1` reads
+a device's physical address without claiming anything or sending on the
+bus; it returns `{:ok, nil}` (the address is f.f.f.f) when no TV is
+connected to that port, as `physical_address/1` does:
+
+```elixir
+for path <- Path.wildcard("/dev/cec*"),
+    {:ok, {_, _, _, _} = address} <- [CecPlayback.read_phys_addr(path)] do
+  IO.puts("the TV is on #{path} at #{Enum.join(Tuple.to_list(address), ".")}")
+end
+```
+
+It returns the same errors as `start_link/1`: `code: :io` with
+`syscall: "open"` and an `:errno` such as `:enoent` or `:eacces` if the
+node can't be opened, and `code: :unsupported` on macOS. It runs on a
+dirty IO scheduler. The Go library's `ReadPhysAddr`, which this mirrors,
+was checked on a Raspberry Pi 4 with the TV on the second port; this
+package's version is tested against vivid.
 
 ### Volume
 

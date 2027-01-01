@@ -7,6 +7,23 @@ break the API).
 
 ## [Unreleased]
 
+## [0.1.2]
+
+### Added
+
+- `read_phys_addr/1`: a CEC device node's physical address, as
+  `{:ok, {1, 0, 0, 0}}`, or `{:ok, nil}` when no TV is connected to that
+  HDMI port, read without starting a device, so nothing is claimed or
+  sent. It tells which port of a board with several (a Raspberry Pi 4 has
+  two) the TV is on. Errors are `CecPlayback.Error`s (`:io` with `:errno`
+  and `:syscall`, or `:unsupported`). A new dirty IO NIF over
+  cec-playback's `read_phys_addr`; a port of the Go library's
+  `ReadPhysAddr`.
+
+### Changed
+
+- Built on cec-playback 0.2.1, which provides `read_phys_addr`.
+
 ## [0.1.1]
 
 ### Added
@@ -44,6 +61,7 @@ break the API).
   (glibc and musl) and 32-bit ARM (`arm-unknown-linux-gnueabihf`), and for
   macOS, where `start_link/1` returns `code: :unsupported`.
 
-[Unreleased]: https://github.com/richardwooding/cec-ex/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/richardwooding/cec-ex/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/richardwooding/cec-ex/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/richardwooding/cec-ex/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/richardwooding/cec-ex/releases/tag/v0.1.0

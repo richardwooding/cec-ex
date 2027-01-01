@@ -56,6 +56,8 @@ defmodule CecPlayback.Native do
   def active(_device), do: err()
   def osd_name(_device), do: err()
   def state(_device), do: err()
+  # Not a device function: reads a node's physical address (dirty IO).
+  def read_phys_addr(_path), do: err()
   def test_helpers, do: err()
 
   if @test_helpers do
@@ -77,5 +79,7 @@ defmodule CecPlayback.Native do
     def vivid_recv(_tv, _timeout_ms), do: err()
     def vivid_close(_tv), do: err()
     def vivid_set_control(_video, _id, _value), do: err()
+    def vivid_clear_log_addrs(_path), do: err()
+    def vivid_log_addr_mask(_path), do: err()
   end
 end

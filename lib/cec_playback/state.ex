@@ -26,10 +26,16 @@ defmodule CecPlayback.State do
   def from_native({connected, phys, logical}) do
     %__MODULE__{
       connected: connected,
-      physical_address: phys && physical_address(phys),
+      physical_address: physical_address_from_native(phys),
       logical_address: logical
     }
   end
+
+  @doc false
+  # The NIF's 16-bit physical address (nil for f.f.f.f) as a tuple.
+  @spec physical_address_from_native(non_neg_integer() | nil) :: physical_address() | nil
+  def physical_address_from_native(nil), do: nil
+  def physical_address_from_native(phys), do: physical_address(phys)
 
   defp physical_address(<<a::4, b::4, c::4, d::4>>), do: {a, b, c, d}
   defp physical_address(n) when is_integer(n), do: physical_address(<<n::16>>)

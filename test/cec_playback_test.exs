@@ -186,6 +186,40 @@ defmodule CecPlaybackTest do
     end
   end
 
+  describe "read_phys_addr" do
+    test "a missing node on #{:os.type() |> elem(1)}" do
+      assert {:error, %Error{} = error} = CecPlayback.read_phys_addr("/dev/cec-does-not-exist")
+
+      case :os.type() do
+        {:unix, :linux} ->
+          assert error.code == :io
+          assert error.errno == :enoent
+          assert error.syscall == "open"
+          assert error.message =~ ~r/^cec: open: /
+
+        _ ->
+          assert error.code == :unsupported
+          assert error.message == "cec: only supported on Linux"
+      end
+    end
+
+    if match?({:unix, :linux}, :os.type()) do
+      test "a node that is not a CEC device" do
+        assert {:error, %Error{code: :io, errno: :enotty, syscall: "read physical address"} = e} =
+                 CecPlayback.read_phys_addr("/dev/null")
+
+        assert e.message =~ ~r/^cec: read physical address: /
+      end
+    end
+
+    test "the native address as a tuple, nil for none" do
+      assert State.physical_address_from_native(0x1000) == {1, 0, 0, 0}
+      assert State.physical_address_from_native(0x0000) == {0, 0, 0, 0}
+      assert State.physical_address_from_native(0x1234) == {1, 2, 3, 4}
+      assert State.physical_address_from_native(nil) == nil
+    end
+  end
+
   describe "keys" do
     test "press and release" do
       {bus, cec} = setup_device()

@@ -364,6 +364,41 @@ defmodule CecPlayback do
   @spec logical_address(server()) :: 0..14 | nil
   def logical_address(server), do: state(server).logical_address
 
+  @doc ~S"""
+  Reads the physical address of a CEC device node without opening a device:
+  nothing is claimed, nothing is sent on the bus, and no process is
+  started. It opens the node read-only, asks the kernel for the address
+  (`CEC_ADAP_G_PHYS_ADDR`) and closes it, on a dirty IO scheduler.
+
+  Returns `{:ok, address}` with the address as a tuple, like
+  `physical_address/1`, or `{:ok, nil}` when no TV is connected to that HDMI
+  port (the address is f.f.f.f). So on a board with several ports (a
+  Raspberry Pi 4 has `/dev/cec0` and `/dev/cec1`) it tells which one the TV
+  is on.
+
+  Errors are `CecPlayback.Error`s: `code: :io` with `syscall: "open"` and an
+  `:errno` such as `:enoent` or `:eacces` if the node can't be opened, or
+  `syscall: "read physical address"` if the ioctl fails; `code:
+  :unsupported` on platforms other than Linux.
+
+  ## Examples
+
+      CecPlayback.read_phys_addr("/dev/cec1")
+      #=> {:ok, {1, 0, 0, 0}}
+
+      for path <- Path.wildcard("/dev/cec*"),
+          {:ok, {_, _, _, _} = address} <- [CecPlayback.read_phys_addr(path)] do
+        IO.puts("the TV is on #{path} at #{Enum.join(Tuple.to_list(address), ".")}")
+      end
+  """
+  @spec read_phys_addr(String.t()) :: {:ok, State.physical_address() | nil} | {:error, Error.t()}
+  def read_phys_addr(path) when is_binary(path) do
+    case Native.read_phys_addr(path) do
+      {:ok, phys} -> {:ok, State.physical_address_from_native(phys)}
+      {:error, error} -> {:error, Error.from_native(error)}
+    end
+  end
+
   @doc """
   The name the TV shows for this device: the `:osd_name` after truncation,
   or `"Linux"` if none was given.
