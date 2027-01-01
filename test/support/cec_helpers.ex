@@ -16,23 +16,29 @@ defmodule CecPlayback.TestHelpers do
     feature_abort: 0x00,
     image_view_on: 0x04,
     standby: 0x36,
-    set_system_audio_mode: 0x72,
-    give_system_audio_mode_status: 0x7D,
-    system_audio_mode_status: 0x7E,
     user_control_pressed: 0x44,
     user_control_released: 0x45,
     give_osd_name: 0x46,
     set_osd_name: 0x47,
+    set_system_audio_mode: 0x72,
+    give_system_audio_mode_status: 0x7D,
+    system_audio_mode_status: 0x7E,
     routing_change: 0x80,
     active_source: 0x82,
     give_physical_addr: 0x83,
     report_physical_addr: 0x84,
     request_active_source: 0x85,
     set_stream_path: 0x86,
+    device_vendor_id: 0x87,
+    vendor_command: 0x89,
+    vendor_remote_button_down: 0x8A,
+    vendor_remote_button_up: 0x8B,
+    give_device_vendor_id: 0x8C,
     menu_request: 0x8D,
     menu_status: 0x8E,
     give_device_power_status: 0x8F,
-    report_power_status: 0x90
+    report_power_status: 0x90,
+    vendor_command_with_id: 0xA0
   }
 
   @doc "The code of an opcode name, or an integer opcode as it is."

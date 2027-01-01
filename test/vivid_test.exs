@@ -15,7 +15,7 @@ defmodule CecPlayback.VividTest do
 
   import CecPlayback.TestHelpers
 
-  alias CecPlayback.{Key, Native, State}
+  alias CecPlayback.{Key, Native, State, Vendor}
 
   @moduletag :vivid
   @moduletag :capture_log
@@ -61,17 +61,30 @@ defmodule CecPlayback.VividTest do
   ## The TV side, with helpers modelled on cec-rs's vivid tests.
 
   # With audio_system, the TV adapter also claims logical address 5 as an
-  # audio system.
-  defp tv_open(audio_system \\ false) do
-    case Native.vivid_open(env("CEC_TEST_TV"), audio_system) do
+  # audio system. With a vendor ID, the TV claims its address with it (so
+  # its kernel answers <Give Device Vendor ID>), and claims it again
+  # without one when the test is done, so later tests find a plain TV.
+  defp tv_open(audio_system \\ false, vendor \\ nil) do
+    path = env("CEC_TEST_TV")
+
+    case Native.vivid_open(path, audio_system, vendor) do
       {:error, reason} ->
         flunk("vivid TV: #{reason}")
 
       tv ->
-        on_exit(fn -> Native.vivid_close(tv) end)
+        on_exit(fn -> tv_close(tv, path, vendor) end)
         tv
     end
   end
+
+  defp tv_close(tv, _path, nil), do: Native.vivid_close(tv)
+
+  defp tv_close(tv, path, _vendor) do
+    Native.vivid_close(tv)
+    path |> Native.vivid_open(false, nil) |> Native.vivid_close()
+  end
+
+  defp tv_open_vendor(vendor), do: tv_open(false, vendor)
 
   defp tv_send(tv, op, to, operands \\ <<>>), do: tv_send_from(tv, @tv, op, to, operands)
 
@@ -110,11 +123,35 @@ defmodule CecPlayback.VividTest do
     if Native.vivid_recv(tv, 0), do: tv_drain(tv), else: :ok
   end
 
-  # Waits until the device has handled everything sent before now.
-  defp tv_sync(tv) do
+  # Waits for a frame for which `pred` is true, skipping anything else;
+  # returns it.
+  defp tv_expect_where(tv, what, pred) do
+    deadline = System.monotonic_time(:millisecond) + @timeout
+    tv_expect_where(tv, what, pred, deadline, [])
+  end
+
+  defp tv_expect_where(tv, what, pred, deadline, skipped) do
+    left = deadline - System.monotonic_time(:millisecond)
+    m = if left > 0, do: Native.vivid_recv(tv, left)
+
+    cond do
+      m == nil ->
+        flunk("TV: no #{what} within #{@timeout} ms; saw #{inspect(Enum.reverse(skipped))}")
+
+      pred.(m) ->
+        m
+
+      true ->
+        tv_expect_where(tv, what, pred, deadline, [hex(m) | skipped])
+    end
+  end
+
+  # Waits until the device (at logical address `at`) has handled everything
+  # sent before now.
+  defp tv_sync(tv, at \\ @playback) do
     tv_drain(tv)
-    tv_send(tv, :give_device_power_status, @playback)
-    tv_expect(tv, @playback, @tv, :report_power_status)
+    tv_send(tv, :give_device_power_status, at)
+    tv_expect(tv, at, @tv, :report_power_status)
   end
 
   defp hex(f),
@@ -339,10 +376,25 @@ defmodule CecPlayback.VividTest do
     assert next_events(cec, 1, @timeout) == [:disconnected]
     refute CecPlayback.connected?(cec)
     assert CecPlayback.physical_address(cec) == nil
+    assert CecPlayback.read_phys_addr(env("CEC_TEST_PLAYBACK")) == {:ok, nil}
     connect()
     assert next_events(cec, 1, @timeout) == [:connected]
     assert CecPlayback.physical_address(cec) == {1, 0, 0, 0}
     assert CecPlayback.logical_address(cec) == @playback
+    assert CecPlayback.read_phys_addr(env("CEC_TEST_PLAYBACK")) == {:ok, {1, 0, 0, 0}}
+  end
+
+  # The unplugged case is in the hotplug test, which waits for the link to
+  # settle after replugging.
+  test "read_phys_addr reads both sides without claiming anything" do
+    _tv = tv_open()
+    playback = env("CEC_TEST_PLAYBACK")
+    # Earlier tests leave the playback adapter with an address claimed.
+    :ok = Native.vivid_clear_log_addrs(playback)
+    assert Native.vivid_log_addr_mask(playback) == 0
+    assert CecPlayback.read_phys_addr(env("CEC_TEST_TV")) == {:ok, {0, 0, 0, 0}}
+    assert CecPlayback.read_phys_addr(playback) == {:ok, {1, 0, 0, 0}}
+    assert Native.vivid_log_addr_mask(playback) == 0, "read_phys_addr claimed a logical address"
   end
 
   @tag :hotplug
@@ -353,5 +405,167 @@ defmodule CecPlayback.VividTest do
     connect()
     assert_receive {:cec_playback, ^cec, :connected}, @timeout
     assert CecPlayback.physical_address(cec) == {1, 0, 0, 0}
+  end
+
+  ## TV brands: the Go library's vivid_vendor_linux_test.go. The TV
+  ## emulator claims its address with a vendor ID, so the kernel on the TV's
+  ## adapter answers the device's <Give Device Vendor ID> with it.
+
+  @restore_timeout 10_000
+  @caps <<0x10, 0x02, 0xFF, 0xFF, 0x00, 0x05, 0x05, 0x45, 0x55, 0x5C, 0x58, 0x32>>
+
+  defp start_vendor(vendor, opts \\ []) do
+    tv = tv_open_vendor(vendor)
+    cec = start_device(opts)
+    assert_receive {:cec_playback, ^cec, :connected}, @timeout
+    {tv, cec}
+  end
+
+  # Waits until the device has learned the TV's vendor ID.
+  defp wait_tv_vendor(cec, want) do
+    got =
+      eventually(
+        fn ->
+          {:ok, vendor} = CecPlayback.tv_vendor_id(cec)
+          vendor
+        end,
+        @timeout,
+        "the TV's vendor ID"
+      )
+
+    assert got == want,
+           "tv_vendor_id: #{Integer.to_string(got, 16)}, want #{Integer.to_string(want, 16)}"
+  end
+
+  test "TV vendor: learned on connect" do
+    {tv, cec} = start_vendor(Vendor.lg())
+    wait_tv_vendor(cec, Vendor.lg())
+    tv_sync(tv)
+  end
+
+  # With no vendor ID the TV's kernel feature-aborts the query, and the
+  # vendor stays unknown.
+  test "TV vendor: unknown with a TV that has none" do
+    {tv, cec} = start()
+    # The query and the TV kernel's Feature Abort are both done by the
+    # time a second round trip completes.
+    tv_sync(tv)
+    tv_sync(tv)
+    assert CecPlayback.tv_vendor_id(cec) == {:ok, nil}
+  end
+
+  test "Toshiba: Top Menu and DVD Menu" do
+    {tv, cec} = start_vendor(Vendor.toshiba())
+
+    for {code, key} <- [{0x10, :media_top_menu}, {0x11, :media_context_menu}] do
+      tv_send(tv, :vendor_command_with_id, @playback, <<0x00, 0x00, 0x39, 0x44, code>>)
+      assert next_events(cec, 1, @timeout) == [{:key_press, key}]
+      tv_send(tv, :vendor_command_with_id, @playback, <<0x00, 0x00, 0x39, 0x45>>)
+      assert next_events(cec, 1, @timeout) == [{:key_release, key}]
+    end
+  end
+
+  test "LG SimpLink: init, connect, power on" do
+    {tv, cec} = start_vendor(Vendor.lg())
+    wait_tv_vendor(cec, Vendor.lg())
+    tv_drain(tv)
+
+    tv_send(tv, :vendor_command, @playback, <<0x01>>)
+    assert tv_expect(tv, @playback, @tv, :vendor_command) == <<0x02, 0x05>>, "SimpLink init ack"
+
+    tv_send(tv, :vendor_command, @playback, <<0x04, 0x01>>)
+
+    assert tv_expect(tv, @playback, @tv, :vendor_command) == <<0x05, 0x01>>,
+           "SimpLink device mode"
+
+    tv_send(tv, :vendor_command, @playback, <<0x03, 0x00>>)
+
+    assert tv_expect(tv, @playback, @broadcast, :active_source) == <<0x10, 0x00>>,
+           "Active Source after power on"
+
+    assert next_events(cec, 1, @timeout) == [:active_source]
+  end
+
+  test "Panasonic: capabilities on request and on power-up" do
+    {tv, cec} = start_vendor(Vendor.panasonic())
+    wait_tv_vendor(cec, Vendor.panasonic())
+    tv_drain(tv)
+
+    tv_send(tv, :vendor_command, @playback, <<0x10, 0x01, 0x05>>)
+    assert tv_expect(tv, @playback, @tv, :vendor_command) == @caps, "Panasonic capabilities"
+
+    tv_send(tv, :vendor_command_with_id, @broadcast, <<0x00, 0x80, 0x45, 0x20, 0x00>>)
+
+    assert tv_expect(tv, @playback, @tv, :vendor_command) == @caps,
+           "Panasonic capabilities after power-up"
+  end
+
+  # With a TV of another brand the same vendor commands get no answer.
+  test "vendor commands are ignored for a Samsung TV" do
+    {tv, cec} = start_vendor(Vendor.samsung())
+    wait_tv_vendor(cec, Vendor.samsung())
+    tv_drain(tv)
+
+    tv_send(tv, :vendor_command, @playback, <<0x01>>)
+    tv_send(tv, :vendor_command, @playback, <<0x10, 0x01, 0x05>>)
+    tv_send(tv, :give_device_power_status, @playback)
+
+    tv_expect_where(tv, "Report Power Status (sync)", fn
+      <<@playback::4, @tv::4, op, _::binary>> = m when op in [0x89, 0x00] ->
+        flunk("answered a vendor command for a Samsung TV: #{hex(m)}")
+
+      <<@playback::4, @tv::4, 0x90, _::binary>> ->
+        true
+
+      _ ->
+        false
+    end)
+  end
+
+  # match_tv_vendor: the playback adapter re-claims its address with the
+  # TV's vendor ID, which the kernel then broadcasts, without the device
+  # reporting a disconnect.
+  test "match_tv_vendor re-claims with the TV's vendor ID" do
+    playback = env("CEC_TEST_PLAYBACK")
+    {tv, cec} = start_vendor(Vendor.lg(), match_tv_vendor: true)
+
+    # Afterwards, put the playback adapter back at logical address 4 with no
+    # vendor ID (Go's restorePlayback). It retries EBUSY, so it also copes
+    # with the device still shutting down. on_exit callbacks run in reverse
+    # order, so registering this after start_vendor runs it before the TV
+    # claims its address again without a vendor ID; the other way round,
+    # the TV's next claim of 0 falls back to 14 (cec-rs found the same).
+    on_exit(fn ->
+      :ok = Native.vivid_restore_playback(playback, @adapter_osd_name, @restore_timeout)
+    end)
+
+    # The kernel broadcasts <Device Vendor ID> once it has claimed the
+    # address again. vivid may hand out the next playback address (8) on a
+    # claim made right after 4 was dropped.
+    m =
+      tv_expect_where(tv, "Device Vendor ID from the playback device", fn
+        <<from::4, @broadcast::4, 0x87, 0x00, 0xE0, 0x91>> -> from != @tv
+        _ -> false
+      end)
+
+    <<at::4, _::4, _::binary>> = m
+    assert Native.vivid_log_addrs(playback) == {Vendor.lg(), [at]}
+
+    # The device carries on at its (possibly new) address.
+    eventually(
+      fn -> CecPlayback.logical_address(cec) == at end,
+      @timeout,
+      "logical address #{at}"
+    )
+
+    tv_sync(tv, at)
+    events = flush_events(cec)
+    refute :disconnected in events, "the re-claim reported :disconnected: #{inspect(events)}"
+    refute :connected in events, "the re-claim reported :connected: #{inspect(events)}"
+    assert CecPlayback.tv_vendor_id(cec) == {:ok, Vendor.lg()}
+
+    # And the LG handshake now reaches it.
+    tv_send(tv, :vendor_command, at, <<0x01>>)
+    assert tv_expect(tv, at, @tv, :vendor_command) == <<0x02, 0x05>>, "SimpLink init ack"
   end
 end

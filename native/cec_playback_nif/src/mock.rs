@@ -8,7 +8,10 @@
 //! defaulting to `Linux`), and `state()` reflects a state change as soon as
 //! it is queued, as the kernel's does. A second open of the same bus fails
 //! with EBUSY, like the real exclusive adapter, until the first device has
-//! closed.
+//! closed. `set_vendor_id` (for `match_tv_vendor`) records each call and
+//! succeeds, fails or is unsupported as `mock_vendor_mode/2` says; the
+//! addresses don't change, so a test scripts the re-claim itself with
+//! `mock_set_state/3`.
 
 use std::collections::HashMap;
 use std::io;
@@ -36,6 +39,17 @@ pub struct MockTransport {
     osd_name: Mutex<Option<String>>,
     /// The OSD name of the last device opened (kept after it closes).
     last_osd_name: Mutex<Option<String>>,
+    /// The vendor IDs passed to `set_vendor_id`, in order.
+    vendor_calls: Mutex<Vec<u32>>,
+    /// What `set_vendor_id` returns.
+    vendor_mode: Mutex<VendorMode>,
+}
+
+#[derive(Clone, Copy)]
+enum VendorMode {
+    Ok,
+    Error,
+    Unsupported,
 }
 
 /// A device's handle on a bus: closes it (allowing another open) when the
@@ -113,6 +127,18 @@ impl Transport for Attached {
     fn osd_name(&self) -> Option<&str> {
         Some(&self.name)
     }
+
+    fn set_vendor_id(&self, vendor_id: u32) -> Result<(), CecError> {
+        let mode = *lock(&self.bus.vendor_mode);
+        if matches!(mode, VendorMode::Unsupported) {
+            return Err(CecError::Unsupported);
+        }
+        lock(&self.bus.vendor_calls).push(vendor_id);
+        match mode {
+            VendorMode::Error => Err(os_error(libc::EBUSY)),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// A fake CEC bus for the unit tests. Buses stay registered for the life
@@ -149,6 +175,8 @@ fn mock_new() -> (ResourceArc<MockBus>, String) {
         sent: Mutex::new(Vec::new()),
         osd_name: Mutex::new(None),
         last_osd_name: Mutex::new(None),
+        vendor_calls: Mutex::new(Vec::new()),
+        vendor_mode: Mutex::new(VendorMode::Ok),
     });
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     lock(&BUSES).insert(id, bus.clone());
@@ -205,4 +233,28 @@ fn mock_transmitted<'a>(env: Env<'a>, bus: ResourceArc<MockBus>) -> Vec<Term<'a>
 fn mock_clear_transmitted(bus: ResourceArc<MockBus>) -> rustler::Atom {
     lock(&bus.bus.sent).clear();
     rustler::types::atom::ok()
+}
+
+/// The vendor IDs the device has passed to `set_vendor_id`, in order.
+#[rustler::nif]
+fn mock_vendor_calls(bus: ResourceArc<MockBus>) -> Vec<u32> {
+    lock(&bus.bus.vendor_calls).clone()
+}
+
+/// What `set_vendor_id` does from now on: `:ok` (the default) succeeds,
+/// `:error` fails with EBUSY, `:unsupported` returns `Error::Unsupported`
+/// as a transport without it would (and isn't recorded).
+#[rustler::nif]
+fn mock_vendor_mode(bus: ResourceArc<MockBus>, mode: rustler::Atom) -> NifResult<rustler::Atom> {
+    let mode = if mode == rustler::types::atom::ok() {
+        VendorMode::Ok
+    } else if mode == rustler::types::atom::error() {
+        VendorMode::Error
+    } else if mode == crate::atoms::unsupported() {
+        VendorMode::Unsupported
+    } else {
+        return Err(rustler::Error::BadArg);
+    };
+    *lock(&bus.bus.vendor_mode) = mode;
+    Ok(rustler::types::atom::ok())
 }

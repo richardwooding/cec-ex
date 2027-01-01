@@ -45,7 +45,7 @@ defmodule CecPlayback.Native do
 
   # The device. Blocking calls (open, close, transmissions) run on dirty IO
   # schedulers.
-  def open(_path, _osd_name, _wake_tv, _volume_target, _owner), do: err()
+  def open(_path, _osd_name, _wake_tv, _volume_target, _match_tv_vendor, _owner), do: err()
   def close(_device), do: err()
   def one_touch_play(_device), do: err()
   def standby_tv(_device), do: err()
@@ -56,11 +56,15 @@ defmodule CecPlayback.Native do
   def active(_device), do: err()
   def osd_name(_device), do: err()
   def state(_device), do: err()
+  def tv_vendor_id(_device), do: err()
+  # Not a device function: reads a node's physical address (dirty IO).
+  def read_phys_addr(_path), do: err()
   def test_helpers, do: err()
 
   if @test_helpers do
     # Test builds only (cargo feature test-helpers).
     def key_names, do: err()
+    def vendor_ids, do: err()
 
     def mock_new, do: err()
     def mock_osd_name(_bus), do: err()
@@ -69,13 +73,19 @@ defmodule CecPlayback.Native do
     def mock_fail(_bus), do: err()
     def mock_transmitted(_bus), do: err()
     def mock_clear_transmitted(_bus), do: err()
+    def mock_vendor_calls(_bus), do: err()
+    def mock_vendor_mode(_bus, _mode), do: err()
 
     # Linux only: on other platforms the NIF doesn't define these and the
     # stubs stay.
-    def vivid_open(_path, _audio_system), do: err()
+    def vivid_open(_path, _audio_system, _vendor_id), do: err()
     def vivid_transmit(_tv, _frame), do: err()
     def vivid_recv(_tv, _timeout_ms), do: err()
     def vivid_close(_tv), do: err()
     def vivid_set_control(_video, _id, _value), do: err()
+    def vivid_clear_log_addrs(_path), do: err()
+    def vivid_log_addr_mask(_path), do: err()
+    def vivid_log_addrs(_path), do: err()
+    def vivid_restore_playback(_path, _osd_name, _timeout_ms), do: err()
   end
 end

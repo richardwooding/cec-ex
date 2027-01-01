@@ -44,6 +44,47 @@ defmodule CecPlayback do
   Audio-system support stops at the volume keys: there is no System Audio
   Control and no volume level or mute status.
 
+  ## TV brands
+
+  Some TVs send remote keys, or expect a handshake, in their own
+  vendor-specific way. The device asks the TV for its vendor ID each time
+  it connects (`<Give Device Vendor ID>`; `tv_vendor_id/1` reports it, to
+  compare with `CecPlayback.Vendor`'s `lg/0`, `samsung/0` and so on, or
+  `nil` until the TV answers) and handles these, following
+  [libcec](https://github.com/Pulse-Eight/libcec)'s vendor handlers:
+
+    * Samsung (Anynet+): `<Vendor Remote Button Down/Up>` arrive as key
+      presses and releases; Return arrives as `:back`. Always.
+    * Toshiba: the Top Menu and DVD Menu buttons, which arrive as vendor
+      commands, arrive as `:media_top_menu` and `:media_context_menu`.
+      Always.
+    * Philips: the TV repeats a held key's press without a release, and
+      some keys (Info) keep repeating after one press. For navigation,
+      number, colour and Exit keys a repeat becomes a release and a new
+      press; repeats of other keys are dropped. When the TV reports
+      Philips.
+    * LG (SimpLink): the device answers the SimpLink handshake (init,
+      connect and power-status requests), and becomes the active source
+      when the TV asks to power it on. When the TV reports LG; the TV may
+      only start SimpLink with `match_tv_vendor: true`.
+    * Panasonic: the device answers the TV's request, and its power-up
+      broadcast, with the capabilities that enable more buttons on its
+      remote. When the TV reports Panasonic; may need `match_tv_vendor:
+      true`.
+
+  The `match_tv_vendor: true` option (off by default) makes the device
+  claim the TV's vendor ID for an LG, Panasonic, Toshiba or Philips TV, as
+  libcec does: some of these only start their handshakes with a device of
+  their own brand. The adapter drops and re-claims its logical address to
+  do so, which is not reported as `:disconnected` or `:connected`; the
+  logical address may change (vivid hands out 8 instead of 4). Other TVs
+  are unaffected: without the TV reporting that vendor, these vendor
+  commands are ignored as before.
+
+  Only Samsung has been tried with a real TV, and that was with the Go
+  library; the rest follow libcec's handlers and have been tested only
+  against vivid.
+
   ## Supervision
 
   `CecPlayback` has a `child_spec/1`, so it can go straight into a
@@ -152,6 +193,11 @@ defmodule CecPlayback do
       `false`.
     * `:volume_target` - where the volume keys go (see `t:volume_target/0`).
       Default `:auto`.
+    * `:match_tv_vendor` - claim the TV's vendor ID when it reports LG,
+      Panasonic, Toshiba or Philips, which some of those TVs need before
+      they start their handshakes (see "TV brands" above). The adapter
+      re-claims its logical address, without a `:disconnected` event.
+      Default `false`.
     * `:subscriber` - a pid or registered name, or a list of them, to send
       events to from the start, so that none are missed (the first
       `:connected` comes soon after opening). More can `subscribe/2` later.
@@ -163,6 +209,7 @@ defmodule CecPlayback do
           | {:osd_name, String.t()}
           | {:wake_tv, boolean()}
           | {:volume_target, volume_target()}
+          | {:match_tv_vendor, boolean()}
           | {:subscriber, subscriber() | [subscriber()]}
           | GenServer.option()
 
@@ -364,6 +411,65 @@ defmodule CecPlayback do
   @spec logical_address(server()) :: 0..14 | nil
   def logical_address(server), do: state(server).logical_address
 
+  @doc ~S"""
+  Reads the physical address of a CEC device node without opening a device:
+  nothing is claimed, nothing is sent on the bus, and no process is
+  started. It opens the node read-only, asks the kernel for the address
+  (`CEC_ADAP_G_PHYS_ADDR`) and closes it, on a dirty IO scheduler.
+
+  Returns `{:ok, address}` with the address as a tuple, like
+  `physical_address/1`, or `{:ok, nil}` when no TV is connected to that HDMI
+  port (the address is f.f.f.f). So on a board with several ports (a
+  Raspberry Pi 4 has `/dev/cec0` and `/dev/cec1`) it tells which one the TV
+  is on.
+
+  Errors are `CecPlayback.Error`s: `code: :io` with `syscall: "open"` and an
+  `:errno` such as `:enoent` or `:eacces` if the node can't be opened, or
+  `syscall: "read physical address"` if the ioctl fails; `code:
+  :unsupported` on platforms other than Linux.
+
+  ## Examples
+
+      CecPlayback.read_phys_addr("/dev/cec1")
+      #=> {:ok, {1, 0, 0, 0}}
+
+      for path <- Path.wildcard("/dev/cec*"),
+          {:ok, {_, _, _, _} = address} <- [CecPlayback.read_phys_addr(path)] do
+        IO.puts("the TV is on #{path} at #{Enum.join(Tuple.to_list(address), ".")}")
+      end
+  """
+  @spec read_phys_addr(String.t()) :: {:ok, State.physical_address() | nil} | {:error, Error.t()}
+  def read_phys_addr(path) when is_binary(path) do
+    case Native.read_phys_addr(path) do
+      {:ok, phys} -> {:ok, State.physical_address_from_native(phys)}
+      {:error, error} -> {:error, Error.from_native(error)}
+    end
+  end
+
+  @doc """
+  The TV's vendor ID (a 24-bit IEEE OUI), from the `<Device Vendor ID>`
+  the TV sends in answer to the `<Give Device Vendor ID>` the device sends
+  each time it connects. `{:ok, nil}` until the TV has answered (or if it
+  has no vendor ID); forgotten when the HDMI link goes away, but kept
+  while `match_tv_vendor: true` re-claims the address. Compare it with
+  the `CecPlayback.Vendor` constants, or name it with
+  `CecPlayback.Vendor.name/1`.
+
+  Returns `{:error, %CecPlayback.Error{code: :closed}}` once the device is
+  closed.
+
+  ## Examples
+
+      CecPlayback.tv_vendor_id(cec)
+      #=> {:ok, 0x00E091}
+
+      {:ok, vendor} = CecPlayback.tv_vendor_id(cec)
+      CecPlayback.Vendor.name(vendor)
+      #=> :lg
+  """
+  @spec tv_vendor_id(server()) :: {:ok, CecPlayback.Vendor.id() | nil} | {:error, Error.t()}
+  def tv_vendor_id(server), do: command(server, :tv_vendor_id)
+
   @doc """
   The name the TV shows for this device: the `:osd_name` after truncation,
   or `"Linux"` if none was given.
@@ -416,11 +522,14 @@ defmodule CecPlayback do
     osd_name = Keyword.get(opts, :osd_name, "")
     wake_tv = Keyword.get(opts, :wake_tv, false)
     volume_target = Keyword.get(opts, :volume_target, :auto)
+    match_tv_vendor = Keyword.get(opts, :match_tv_vendor, false)
 
-    unless is_binary(path) and is_binary(osd_name) and is_boolean(wake_tv) do
+    unless is_binary(path) and is_binary(osd_name) and is_boolean(wake_tv) and
+             is_boolean(match_tv_vendor) do
       raise ArgumentError,
-            "CecPlayback: :path and :osd_name must be strings and :wake_tv a boolean, got: " <>
-              inspect(Keyword.take(opts, [:path, :osd_name, :wake_tv]))
+            "CecPlayback: :path and :osd_name must be strings and :wake_tv and " <>
+              ":match_tv_vendor booleans, got: " <>
+              inspect(Keyword.take(opts, [:path, :osd_name, :wake_tv, :match_tv_vendor]))
     end
 
     unless volume_target in @volume_targets do
@@ -441,7 +550,7 @@ defmodule CecPlayback do
       |> List.flatten()
       |> Enum.reduce(state, &add_subscriber(&2, &1))
 
-    case Native.open(path, osd_name, wake_tv, volume_target, self()) do
+    case Native.open(path, osd_name, wake_tv, volume_target, match_tv_vendor, self()) do
       {:ok, native} -> {:ok, %{state | native: native}}
       {:error, error} -> {:stop, Error.from_native(error)}
     end
@@ -478,6 +587,10 @@ defmodule CecPlayback do
 
   def handle_call(:audio_system_present, _from, state) do
     {:reply, Native.audio_system_present(state.native), state}
+  end
+
+  def handle_call(:tv_vendor_id, _from, state) do
+    {:reply, {:ok, Native.tv_vendor_id(state.native)}, state}
   end
 
   def handle_call(:active, _from, state), do: {:reply, Native.active(state.native), state}

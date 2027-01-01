@@ -1,7 +1,7 @@
 defmodule CecPlayback.MixProject do
   use Mix.Project
 
-  @version "0.1.1"
+  @version "0.1.2"
   @source_url "https://github.com/richardwooding/cec-ex"
 
   def project do
@@ -69,7 +69,13 @@ defmodule CecPlayback.MixProject do
       source_ref: "v#{@version}",
       extras: ["README.md", "CHANGELOG.md", "RELEASING.md", "LICENSE"],
       groups_for_modules: [
-        Device: [CecPlayback, CecPlayback.State, CecPlayback.Key, CecPlayback.Error]
+        Device: [
+          CecPlayback,
+          CecPlayback.State,
+          CecPlayback.Key,
+          CecPlayback.Vendor,
+          CecPlayback.Error
+        ]
       ]
     ]
   end
