@@ -527,14 +527,17 @@ defmodule CecPlayback.VividTest do
   # reporting a disconnect.
   test "match_tv_vendor re-claims with the TV's vendor ID" do
     playback = env("CEC_TEST_PLAYBACK")
+    {tv, cec} = start_vendor(Vendor.lg(), match_tv_vendor: true)
+
     # Afterwards, put the playback adapter back at logical address 4 with no
     # vendor ID (Go's restorePlayback). It retries EBUSY, so it also copes
-    # with the device still shutting down.
+    # with the device still shutting down. on_exit callbacks run in reverse
+    # order, so registering this after start_vendor runs it before the TV
+    # claims its address again without a vendor ID; the other way round,
+    # the TV's next claim of 0 falls back to 14 (cec-rs found the same).
     on_exit(fn ->
       :ok = Native.vivid_restore_playback(playback, @adapter_osd_name, @restore_timeout)
     end)
-
-    {tv, cec} = start_vendor(Vendor.lg(), match_tv_vendor: true)
 
     # The kernel broadcasts <Device Vendor ID> once it has claimed the
     # address again. vivid may hand out the next playback address (8) on a
